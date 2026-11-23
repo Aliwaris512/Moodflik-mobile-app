@@ -39,12 +39,15 @@ type RawPost = {
   last_name?: string;
   photo_url?: string | null;
   created_at: string;
+  edited?: boolean;
   posted_time?: string;
   content?: string | null;
   post_type: string;
   mood_type?: string;
   why_content?: string | null;
   media_url?: string | null;
+  is_following?: boolean;
+  follow_request_status?: FollowStatus;
   like_count: number;
   dislike_count: number;
   comments_count: number;
@@ -132,7 +135,12 @@ export function localizeMedia(url: string | null | undefined): string | undefine
 const fullName = (first?: string, last?: string, fallback = '') =>
   `${first ?? ''} ${last ?? ''}`.trim() || fallback;
 
-export function mapUser(raw: RawUser, counts?: { followers: number; following: number }): User {
+export function mapUser(
+  source: RawUser | null | undefined,
+  counts?: { followers: number; following: number },
+): User {
+  // Older servers leave some user objects out; show a blank person instead of crashing.
+  const raw: RawUser = source ?? { uuid: '' };
   const username = raw.username ?? '';
   return {
     id: raw.uuid,
@@ -169,6 +177,8 @@ export function mapPost(raw: RawPost, currentUserId?: string | null): Post {
     photoUrl: localizeMedia(raw.photo_url),
     followers: 0,
     following: 0,
+    isFollowing: raw.is_following,
+    followRequest: raw.follow_request_status ?? null,
   };
   return {
     id: raw.uuid,
@@ -182,6 +192,7 @@ export function mapPost(raw: RawPost, currentUserId?: string | null): Post {
     content: raw.content ?? '',
     why: raw.why_content || undefined,
     createdAt: raw.posted_time || timeAgo(raw.created_at),
+    edited: !!raw.edited,
     likes: raw.like_count,
     dislikes: raw.dislike_count,
     comments: raw.comments_count,
@@ -290,9 +301,10 @@ export function mapNotification(raw: RawNotification): Notification {
   const actor = mapUser(raw.from_user);
   const kind: NotificationKind = notificationKind(raw);
   // The API sends whole sentences ("bob reacted to your post."); the UI shows the @handle separately.
-  const title = raw.message.startsWith(actor.username)
-    ? raw.message.slice(actor.username.length).trim()
-    : raw.message;
+  const sentence = raw.message ?? '';
+  const title = actor.username && sentence.startsWith(actor.username)
+    ? sentence.slice(actor.username.length).trim()
+    : sentence;
   return {
     id: raw.uuid,
     kind,
@@ -328,8 +340,8 @@ type RawRoom = {
 };
 
 export function mapRoom(raw: RawRoom, meId: string): Conversation {
-  const other =
-    raw.participants.user.find((user) => user.uuid !== meId) ?? raw.participants.user[0];
+  const people = raw.participants?.user ?? [];
+  const other = people.find((user) => user.uuid !== meId) ?? people[0];
   const participant: User = other
     ? mapUser(other)
     : {

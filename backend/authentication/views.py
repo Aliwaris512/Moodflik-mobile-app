@@ -1415,7 +1415,12 @@ class UnblockUser(APIView):
 
 class InviteUser(APIView):
     def post(self, request):
-        email = request.data.get("email")
+        email = (request.data.get("email") or "").strip()
+        if User.objects.filter(email__iexact=email, is_deleted=False).exists():
+            return Response(
+                {"Error": "User is already a member of Moodflik"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         context = {
             "username": f"{request.user.first_name} {request.user.last_name}".title(),
             "website_link": "https://www.moodflik.com/",

@@ -1,6 +1,7 @@
-import React, { PropsWithChildren, useEffect, useState } from 'react';
+import React, { PropsWithChildren, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   Easing,
   PanResponder,
@@ -800,13 +801,54 @@ export function SearchBar({
 
 export type MoodSide = 'love' | 'dislike';
 
-export const isDislikeMood = (mood: string) => /dislike|frustrat|upset|angry|hate/i.test(mood);
+export const isDislikeMood = (mood: string) =>
+  /dislike|frustrat|upset|angry|hate|p\*+d/i.test(mood);
 
 export const moodOptions: Record<MoodSide, string[]> = {
-  love: ['I’m loving', 'I’m excited', 'I’m grateful', 'I’m proud'],
-  dislike: ['I dislike', 'I’m frustrated', 'I’m upset', 'I’m annoyed'],
+  love: [
+    "I'm loving",
+    "I'm excited",
+    "I'm so obsessed with",
+    "I'm so grateful",
+    "I'm feeling super motivated",
+  ],
+  dislike: ["I dislike", "I'm frustrated", "I'm upset", "I'm angry", "I'm P****d"],
 };
 
+const MOOD_SMILE = 'What’s got you smiling today?';
+const MOOD_NERVES = 'What’s been getting on your nerves today?';
+
+const logoImages = {
+  neutral: require('../../assets/moodflik/neutral.png'),
+  agreed: require('../../assets/moodflik/agreed.png'),
+  disagreed: require('../../assets/moodflik/disagreed.png'),
+};
+const emojiImages = {
+  love: require('../../assets/moodflik/like.png'),
+  dislike: require('../../assets/moodflik/dislike.png'),
+};
+
+/** The Moodflik heart logo: outline when idle, green when agreed, red-hearted when disagreed. */
+export function LogoIcon({
+  kind,
+  size = 20,
+  tint,
+}: {
+  kind: keyof typeof logoImages;
+  size?: number;
+  tint?: string;
+}) {
+  return (
+    <Image
+      source={logoImages[kind]}
+      style={{ width: size * 1.22, height: size, tintColor: tint }}
+      resizeMode="contain"
+      accessibilityIgnoresInvertColors
+    />
+  );
+}
+
+/** Two tiles: the chosen side is green or red, the other stays purple. */
 export function MoodToggle({
   value,
   onChange,
@@ -814,9 +856,8 @@ export function MoodToggle({
   value: MoodSide;
   onChange: (value: MoodSide) => void;
 }) {
-  const { compact } = useResponsive();
   return (
-    <View style={styles.moodToggle} accessibilityRole="tablist">
+    <View style={styles.moodTiles} accessibilityRole="tablist">
       {(['love', 'dislike'] as const).map((side) => {
         const active = value === side;
         const tint = side === 'love' ? colors.success : colors.danger;
@@ -826,26 +867,17 @@ export function MoodToggle({
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
             onPress={() => onChange(side)}
-            style={[styles.moodToggleHalf, active && { backgroundColor: tint }]}
+            style={[styles.moodTile, { backgroundColor: active ? tint : colors.primaryLight }]}
           >
-            <Icon
-              name={side === 'love' ? 'heart' : 'thumbDown'}
-              size={18}
-              color={active ? colors.white : tint}
-            />
-            <Text
-              maxFontSizeMultiplier={1.2}
-              numberOfLines={1}
-              style={[styles.moodToggleText, { color: active ? colors.white : colors.muted }]}
-            >
-              {compact
-                ? side === 'love'
-                  ? 'Love'
-                  : 'Dislike'
-                : side === 'love'
-                  ? 'Things I love'
-                  : 'Things I dislike'}
+            <Text maxFontSizeMultiplier={1.2} style={styles.moodTileText}>
+              {side === 'love' ? MOOD_SMILE : MOOD_NERVES}
             </Text>
+            <Image
+              source={emojiImages[side]}
+              style={styles.moodTileEmoji}
+              resizeMode="contain"
+              accessibilityIgnoresInvertColors
+            />
           </Pressable>
         );
       })}
@@ -853,8 +885,12 @@ export function MoodToggle({
   );
 }
 
-const SLIDER_HEIGHT = 56;
-const SLIDER_PAD = 4;
+/** Height of the touch area; the visible bar inside it is slimmer. */
+const SLIDER_HEIGHT = 44;
+const SLIDER_BAR = 20;
+const SLIDER_THUMB = 30;
+/** How far the heart can be dragged from the centre, as a share of the bar width. */
+const SLIDER_DRAG = 0.3;
 
 /** Drag, tap and spring logic for MoodSlider, kept outside the component so it can hold gesture state. */
 function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => void) {
@@ -866,11 +902,16 @@ function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => v
   let notify = onSide;
   // 0 = thumb on the green (love) half, 1 = on the red (dislike) half.
   const progress = new Animated.Value(initial === 'love' ? 0 : 1);
-  const travel = () => Math.max(1, (width - SLIDER_PAD * 2) / 2);
+  // How far the heart is pulled from the centre while a finger drags it; it springs back on release.
+  const drag = new Animated.Value(0);
+  const recentre = () =>
+    Animated.spring(drag, { toValue: 0, useNativeDriver: true, damping: 16, stiffness: 220 }).start();
+  const travel = () => Math.max(1, width * SLIDER_DRAG);
 
   const settle = (target: MoodSide) => {
     const changed = target !== side;
     side = target;
+    recentre();
     Animated.spring(progress, {
       toValue: target === 'love' ? 0 : 1,
       useNativeDriver: true,
@@ -894,7 +935,11 @@ function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => v
     },
     onPanResponderMove: (_event, gesture) => {
       if (Math.abs(gesture.dx) > 4) moved = true;
-      if (moved) progress.setValue(Math.min(1, Math.max(0, startProgress + gesture.dx / travel())));
+      if (moved) {
+        progress.setValue(Math.min(1, Math.max(0, startProgress + gesture.dx / travel())));
+        const limit = travel();
+        drag.setValue(Math.min(limit, Math.max(-limit, gesture.dx)));
+      }
     },
     onPanResponderRelease: (_event, gesture) => {
       if (!moved) return settle(tapX > width / 2 ? 'dislike' : 'love');
@@ -906,6 +951,7 @@ function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => v
   });
   return {
     progress,
+    drag,
     panHandlers: responder.panHandlers,
     setCallback: (callback: (next: MoodSide) => void) => {
       notify = callback;
@@ -930,14 +976,14 @@ function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => v
 }
 
 /**
- * A pill toggle: a green "love" half and a red "dislike" half with a white thumb that glides
- * between them. Drag the thumb or tap a side to switch.
+ * The Moodflik mood bar: a purple bar with a heart on it. The heart sits on the green side for
+ * love and on the red side for dislike; drag it, or tap a side, to switch.
  */
 export function MoodSlider({
   value,
   onChange,
-  loveLabel = 'Things I love',
-  dislikeLabel = 'Things I dislike',
+  loveLabel = MOOD_SMILE,
+  dislikeLabel = MOOD_NERVES,
 }: {
   value: MoodSide;
   onChange: (value: MoodSide) => void;
@@ -949,9 +995,7 @@ export function MoodSlider({
   useEffect(() => slider.setCallback(onChange), [slider, onChange]);
   useEffect(() => slider.moveTo(value), [slider, value]);
 
-  const thumbWidth = Math.max(0, (width - SLIDER_PAD * 2) / 2);
-  const { progress } = slider;
-  const translateX = progress.interpolate({ inputRange: [0, 1], outputRange: [0, thumbWidth] });
+  const { progress, drag } = slider;
   const loveOpacity = progress.interpolate({
     inputRange: [0, 0.5],
     outputRange: [1, 0],
@@ -965,7 +1009,7 @@ export function MoodSlider({
 
   return (
     <View
-      style={styles.moodPill}
+      style={styles.moodBar}
       onLayout={(event) => {
         slider.setWidth(event.nativeEvent.layout.width);
         setWidth(event.nativeEvent.layout.width);
@@ -980,37 +1024,41 @@ export function MoodSlider({
       }
       {...slider.panHandlers}
     >
-      <View pointerEvents="none" style={styles.moodPillTrack}>
-        <View style={[styles.moodPillHalf, { backgroundColor: colors.success }]}>
-          <Icon name="heart" size={18} color={colors.white} />
-          <Text numberOfLines={1} style={styles.moodPillLabelOn}>
-            {loveLabel}
-          </Text>
-        </View>
-        <View style={[styles.moodPillHalf, { backgroundColor: colors.danger }]}>
-          <Icon name="thumbDown" size={18} color={colors.white} />
-          <Text numberOfLines={1} style={styles.moodPillLabelOn}>
-            {dislikeLabel}
-          </Text>
-        </View>
+      <View pointerEvents="none" style={styles.moodBarTrack}>
+        {/* Like: the left half is green. Dislike: the right half is red. The rest stays purple. */}
+        <Animated.View
+          style={[styles.moodBarHalf, { left: 0, backgroundColor: colors.success, opacity: loveOpacity }]}
+        />
+        <Animated.View
+          style={[
+            styles.moodBarHalf,
+            { right: 0, backgroundColor: colors.danger, opacity: dislikeOpacity },
+          ]}
+        />
       </View>
       {width > 0 && (
         <Animated.View
           pointerEvents="none"
-          style={[styles.moodPillThumb, { width: thumbWidth, transform: [{ translateX }] }]}
+          style={[
+            styles.moodBarThumb,
+            { left: width / 2 - SLIDER_THUMB / 2, transform: [{ translateX: drag }] },
+          ]}
         >
-          <Animated.View style={[styles.moodPillThumbContent, { opacity: loveOpacity }]}>
-            <Icon name="heart" size={18} color={colors.success} />
-            <Text numberOfLines={1} style={[styles.moodPillLabel, { color: colors.success }]}>
-              {loveLabel}
-            </Text>
-          </Animated.View>
-          <Animated.View style={[styles.moodPillThumbContent, { opacity: dislikeOpacity }]}>
-            <Icon name="thumbDown" size={18} color={colors.danger} />
-            <Text numberOfLines={1} style={[styles.moodPillLabel, { color: colors.danger }]}>
-              {dislikeLabel}
-            </Text>
-          </Animated.View>
+          <Animated.View
+            style={[
+              StyleSheet.absoluteFill,
+              styles.moodBarThumbFill,
+              { backgroundColor: colors.success, opacity: loveOpacity },
+            ]}
+          />
+          <Animated.View
+            style={[
+              StyleSheet.absoluteFill,
+              styles.moodBarThumbFill,
+              { backgroundColor: colors.danger, opacity: dislikeOpacity },
+            ]}
+          />
+          <LogoIcon kind="neutral" size={15} tint={colors.white} />
         </Animated.View>
       )}
     </View>
@@ -1026,17 +1074,34 @@ export function MoodSelector({
   onChange: (value: string) => void;
   side?: MoodSide;
 }) {
+  const [open, setOpen] = useState(true);
   return (
-    <View style={styles.chipRow}>
-      {moodOptions[side].map((mood) => (
-        <Chip
-          key={mood}
-          label={mood}
-          selected={value === mood}
-          onPress={() => onChange(mood)}
-          tone={side === 'love' ? 'success' : 'danger'}
-        />
-      ))}
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((current) => !current)}
+        style={styles.moodSelect}
+      >
+        <Text style={styles.moodSelectText}>{value || 'Select Mood'}</Text>
+      </Pressable>
+      {open &&
+        moodOptions[side].map((mood, index) => (
+          <Pressable
+            key={mood}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: value === mood }}
+            onPress={() => {
+              onChange(mood);
+              setOpen(false);
+            }}
+            style={[styles.moodOption, index > 0 && styles.moodOptionDivider]}
+          >
+            <Text style={[styles.moodOptionText, value === mood && { color: colors.primary }]}>
+              {mood}
+            </Text>
+          </Pressable>
+        ))}
     </View>
   );
 }
@@ -1207,10 +1272,22 @@ type HeartParticle = {
   duration: number;
 };
 
-function HeartBurst({ color, onDone }: { color: string; onDone: () => void }) {
+function HeartBurst({
+  color,
+  onDone,
+  label,
+  flip,
+  count,
+}: {
+  color: string;
+  onDone: () => void;
+  label?: string;
+  flip?: boolean;
+  count: number;
+}) {
   // Random look for each heart; created once per burst.
   const [particles] = useState<HeartParticle[]>(() =>
-    Array.from({ length: 9 }, (_, id) => ({
+    Array.from({ length: count }, (_, id) => ({
       id,
       x: (Math.random() - 0.5) * 70,
       rise: 170 + Math.random() * 120,
@@ -1221,9 +1298,10 @@ function HeartBurst({ color, onDone }: { color: string; onDone: () => void }) {
     })),
   );
   const [progress] = useState(() => particles.map(() => new Animated.Value(0)));
+  const [word] = useState(() => new Animated.Value(0));
   useEffect(() => {
-    Animated.parallel(
-      progress.map((value, index) =>
+    Animated.parallel([
+      ...progress.map((value, index) =>
         Animated.timing(value, {
           toValue: 1,
           delay: particles[index].delay,
@@ -1232,10 +1310,38 @@ function HeartBurst({ color, onDone }: { color: string; onDone: () => void }) {
           useNativeDriver: true,
         }),
       ),
-    ).start(({ finished }) => finished && onDone());
-  }, [onDone, particles, progress]);
+      Animated.timing(word, {
+        toValue: 1,
+        duration: 2400,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    ]).start(({ finished }) => finished && onDone());
+  }, [onDone, particles, progress, word]);
   return (
     <>
+      {!!label && (
+        <Animated.Text
+          pointerEvents="none"
+          style={[
+            styles.floatingWord,
+            {
+              color,
+              opacity: word.interpolate({
+                inputRange: [0, 0.1, 0.7, 1],
+                outputRange: [0, 1, 1, 0],
+              }),
+              transform: [
+                {
+                  translateY: word.interpolate({ inputRange: [0, 1], outputRange: [0, -150] }),
+                },
+              ],
+            },
+          ]}
+        >
+          {label}
+        </Animated.Text>
+      )}
       {particles.map((particle, index) => {
         const t = progress[index];
         return (
@@ -1273,7 +1379,11 @@ function HeartBurst({ color, onDone }: { color: string; onDone: () => void }) {
               },
             ]}
           >
-            <Icon name="heart" size={particle.size} color={color} />
+            {flip ? (
+              <FlipHeart size={particle.size} color={color} />
+            ) : (
+              <Icon name="heart" size={particle.size} color={color} />
+            )}
           </Animated.View>
         );
       })}
@@ -1281,8 +1391,29 @@ function HeartBurst({ color, onDone }: { color: string; onDone: () => void }) {
   );
 }
 
+/** The Moodflik "disagree" heart: the same heart, upside down. */
+function FlipHeart({ size, color }: { size: number; color: string }) {
+  return (
+    <View style={{ transform: [{ rotate: '180deg' }] }}>
+      <Icon name="heart" size={size} color={color} />
+    </View>
+  );
+}
+
 /** Hearts that float up and fade over a couple of seconds each time `trigger` changes. */
-function FloatingHearts({ trigger, color }: { trigger: number; color: string }) {
+function FloatingHearts({
+  trigger,
+  color,
+  label,
+  flip = false,
+  count = 9,
+}: {
+  trigger: number;
+  color: string;
+  label?: string;
+  flip?: boolean;
+  count?: number;
+}) {
   const [bursts, setBursts] = useState<number[]>([]);
   const [seen, setSeen] = useState(0);
   if (trigger !== seen) {
@@ -1295,6 +1426,9 @@ function FloatingHearts({ trigger, color }: { trigger: number; color: string }) 
         <HeartBurst
           key={id}
           color={color}
+          label={label}
+          flip={flip}
+          count={count}
           onDone={() => setBursts((current) => current.filter((item) => item !== id))}
         />
       ))}
@@ -1345,7 +1479,271 @@ export function ActionMenu({
   );
 }
 
-const reportReasons = ['Spam', 'Inappropriate content', 'Harassment or hate', 'Something else'];
+/** Follow state remembered for the session, so a post's button does not reset when it reappears. */
+const followCache = new Map<string, 'none' | 'pending' | 'approved'>();
+/** Posts whose "Ask why" the user has already used; the option goes away afterwards. */
+const askedWhyPosts = new Set<string>();
+
+
+/* ------------------------------------------------------------------ */
+/* Block, mute and report dialogs                                      */
+/* ------------------------------------------------------------------ */
+
+const MUTE_BLUE = '#2F80ED';
+
+function DialogShell({
+  visible,
+  title,
+  onClose,
+  children,
+  footer,
+}: PropsWithChildren<{
+  visible: boolean;
+  title: string;
+  onClose: () => void;
+  footer: React.ReactNode;
+}>) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.dialogBackdrop}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          accessibilityLabel="Close dialog"
+        />
+        <View style={styles.dialogCard}>
+          <View style={styles.dialogHeader}>
+            <Text style={styles.dialogTitle}>{title}</Text>
+          </View>
+          <ScrollView
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={styles.dialogBody}
+            keyboardShouldPersistTaps="handled"
+          >
+            {children}
+          </ScrollView>
+          <View style={styles.dialogFooter}>{footer}</View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function DialogButton({
+  label,
+  onPress,
+  color,
+  disabled,
+}: {
+  label: string;
+  onPress: () => void;
+  color?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.dialogButton,
+        { backgroundColor: color ?? colors.lighterGray },
+        disabled && { opacity: 0.45 },
+        pressed && { opacity: 0.8 },
+      ]}
+    >
+      <Text style={[styles.dialogButtonText, color ? { color: colors.white } : null]}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+export function BlockDialog({
+  visible,
+  username,
+  onCancel,
+  onConfirm,
+}: {
+  visible: boolean;
+  username: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <DialogShell
+      visible={visible}
+      title={`Block @${username}?`}
+      onClose={onCancel}
+      footer={
+        <>
+          <DialogButton label="Cancel" onPress={onCancel} />
+          <DialogButton label="Block" color={colors.danger} onPress={onConfirm} />
+        </>
+      }
+    >
+      <Text style={styles.dialogText}>
+        Hey, just checking — are you sure you want to block @{username}?
+      </Text>
+      <Text style={styles.dialogText}>If you go through with it:</Text>
+      {[
+        'They won’t see your posts, moods, or Why’s.',
+        'They can’t interact with you or find you in search.',
+        'You won’t see anything they post either.',
+      ].map((line) => (
+        <Text key={line} style={[styles.dialogText, styles.dialogBullet]}>
+          {'\u2022  '}
+          {line}
+        </Text>
+      ))}
+      <Text style={styles.dialogText}>
+        It’s not permanent — you can always unblock later if you have a change of heart.
+      </Text>
+      <Text style={styles.dialogText}>
+        🌈 Protect your vibe, Moodflikker — we’ve got your back.
+      </Text>
+    </DialogShell>
+  );
+}
+
+export function MuteDialog({
+  visible,
+  username,
+  onCancel,
+  onConfirm,
+}: {
+  visible: boolean;
+  username: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <DialogShell
+      visible={visible}
+      title={`Mute @${username}?`}
+      onClose={onCancel}
+      footer={
+        <>
+          <DialogButton label="Cancel" onPress={onCancel} />
+          <DialogButton label="Mute" color={MUTE_BLUE} onPress={onConfirm} />
+        </>
+      }
+    >
+      <Text style={styles.dialogText}>
+        Sometimes you don’t need to block — you just need a little quiet.
+      </Text>
+      <Text style={styles.dialogText}>
+        When you mute @{username}, you won’t see their posts or comments in your feed.
+      </Text>
+      <Text style={styles.dialogText}>They won’t know you muted them.</Text>
+      <Text style={styles.dialogText}>They can still see and interact with your posts.</Text>
+      <Text style={styles.dialogText}>
+        It’s low-key. It’s chill. It’s temporary if you want it to be.
+      </Text>
+      <Text style={styles.dialogText}>Ready to mute?</Text>
+    </DialogShell>
+  );
+}
+
+export const reportReasonList = [
+  'It’s spam',
+  'I just don’t like it (No judgement...)',
+  'Nudity or sexual activity',
+  'Hate speech or symbols',
+  'Bullying or harassment',
+  'False information',
+  'Scam or fraud',
+  'Violence or dangerous organizations',
+  'Intellectual property violation',
+  'Sale of illegal or regulated goods',
+  'Suicide or self-injury',
+  'Eating disorders',
+];
+
+export function ReportDialog({
+  visible,
+  username,
+  onCancel,
+  onSubmit,
+}: {
+  visible: boolean;
+  username: string;
+  onCancel: () => void;
+  onSubmit: (reason: string, details: string) => void;
+}) {
+  const [reason, setReason] = useState<string | null>(null);
+  const [details, setDetails] = useState('');
+  const close = () => {
+    setReason(null);
+    setDetails('');
+    onCancel();
+  };
+  return (
+    <DialogShell
+      visible={visible}
+      title="Report User"
+      onClose={close}
+      footer={
+        <>
+          <DialogButton
+            label="Submit Report"
+            color={colors.primary}
+            disabled={!reason}
+            onPress={() => {
+              if (!reason) return;
+              onSubmit(reason, details.trim());
+              setReason(null);
+              setDetails('');
+            }}
+          />
+          <DialogButton label="Cancel" onPress={close} />
+        </>
+      }
+    >
+      <Text style={styles.dialogHeading}>🚨 Report @{username}?</Text>
+      <Text style={styles.dialogText}>
+        If someone’s behaviour crosses the line — harassment, hate speech, spam, anything that
+        makes Moodflik less safe — please let us know.
+      </Text>
+      <Text style={styles.dialogText}>✅ Reports are confidential.</Text>
+      <Text style={styles.dialogText}>✅ Our Trust & Safety team reviews every report.</Text>
+      <Text style={styles.dialogText}>
+        ✅ Blocking is a separate action — you can block them, too, if you’d like.
+      </Text>
+      <Text style={styles.dialogQuestion}>Why are you reporting @{username}?</Text>
+      {reportReasonList.map((item) => (
+        <Pressable
+          key={item}
+          accessibilityRole="radio"
+          accessibilityState={{ selected: reason === item }}
+          onPress={() => setReason(item)}
+          style={styles.radioRow}
+        >
+          <View style={[styles.radio, reason === item && { borderColor: colors.primary }]}>
+            {reason === item && <View style={styles.radioDot} />}
+          </View>
+          <Text style={styles.radioLabel}>{item}</Text>
+        </Pressable>
+      ))}
+      <Text style={styles.dialogCaption}>
+        (Choose one and optionally describe what happened below.)
+      </Text>
+      <Text style={styles.dialogQuestion}>Tell us more (optional)</Text>
+      <TextInput
+        value={details}
+        onChangeText={setDetails}
+        multiline
+        maxLength={200}
+        style={styles.dialogInput}
+        accessibilityLabel="Tell us more"
+      />
+      <Text style={styles.dialogCaption}>
+        We’re here to keep Moodflik safe and welcoming for everyone. Thanks for speaking up. 🌈
+      </Text>
+    </DialogShell>
+  );
+}
 
 export function PostCard({
   post,
@@ -1369,15 +1767,28 @@ export function PostCard({
   const [whyLikes, setWhyLikes] = useState(post.whyLikes ?? 0);
   const [whyDislikes, setWhyDislikes] = useState(post.whyDislikes ?? 0);
   const [follow, setFollow] = useState<'none' | 'pending' | 'approved'>(
-    post.author.isFollowing
-      ? 'approved'
-      : post.author.followRequest === 'pending'
-        ? 'pending'
-        : 'none',
+    followCache.get(post.author.id) ??
+      (post.author.isFollowing
+        ? 'approved'
+        : post.author.followRequest === 'pending'
+          ? 'pending'
+          : 'none'),
   );
-  const [menu, setMenu] = useState<'none' | 'options' | 'report' | 'delete'>('none');
+  const [askedWhy, setAskedWhy] = useState(askedWhyPosts.has(post.id));
+  const [agreeBurst, setAgreeBurst] = useState(0);
+  const [disagreeBurst, setDisagreeBurst] = useState(0);
+  const [savedBurst, setSavedBurst] = useState(0);
+  const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (tapTimer.current) clearTimeout(tapTimer.current);
+    },
+    [],
+  );
+  const [menu, setMenu] = useState<'none' | 'options' | 'report' | 'delete' | 'mute' | 'block'>(
+    'none',
+  );
   const [note, setNote] = useState('');
-  const [burst, setBurst] = useState(0);
   const dislike = post.type ? post.type === 'dislike' : isDislikeMood(post.mood);
   const tint = dislike ? colors.danger : colors.success;
   const soft = dislike ? colors.dangerSoft : colors.successSoft;
@@ -1404,7 +1815,7 @@ export function PostCard({
         value + (kind === 'dislike' ? (removing ? -1 : 1) : reaction === 'dislike' ? -1 : 0),
       ),
     );
-    if (!removing) setBurst((value) => value + 1);
+    if (!removing) (kind === 'like' ? setAgreeBurst : setDisagreeBurst)((value) => value + 1);
     try {
       const fresh = await feedService.toggleReaction(post.id, kind);
       setLikes(fresh.likes);
@@ -1416,9 +1827,23 @@ export function PostCard({
       fail(reason, 'We could not save your reaction.');
     }
   };
+  // One tap on the Moodflik heart agrees; a quick second tap disagrees.
+  const onHeartPress = () => {
+    if (tapTimer.current) {
+      clearTimeout(tapTimer.current);
+      tapTimer.current = null;
+      void toggleReaction('dislike');
+      return;
+    }
+    tapTimer.current = setTimeout(() => {
+      tapTimer.current = null;
+      void toggleReaction('like');
+    }, 280);
+  };
   const toggleSaved = async () => {
     const previous = saved;
     setSaved(!previous);
+    if (!previous) setSavedBurst((value) => value + 1);
     try {
       await feedService.toggleFavourite(post.id);
     } catch (reason: unknown) {
@@ -1430,13 +1855,17 @@ export function PostCard({
     const previous = follow;
     try {
       if (previous === 'none') {
-        setFollow(await profileService.follow(post.author.id));
+        const next = await profileService.follow(post.author.id);
+        followCache.set(post.author.id, next);
+        setFollow(next);
       } else {
         setFollow('none');
+        followCache.set(post.author.id, 'none');
         await profileService.unfollow(post.author.id);
       }
     } catch (reason: unknown) {
       setFollow(previous);
+      followCache.set(post.author.id, previous);
       fail(reason, 'We could not update that follow.');
     }
   };
@@ -1484,23 +1913,13 @@ export function PostCard({
     : [
         {
           label: `Mute @${post.author.username}`,
-          onPress: () =>
-            void run(
-              () => profileService.mute(post.author.id),
-              'We could not mute this user.',
-              true,
-            ),
+          onPress: () => setMenu('mute'),
         },
-        { label: 'Report post', onPress: () => setMenu('report') },
+        { label: `Report @${post.author.username}`, onPress: () => setMenu('report') },
         {
           label: `Block @${post.author.username}`,
           tone: 'danger',
-          onPress: () =>
-            void run(
-              () => profileService.block(post.author.id),
-              'We could not block this user.',
-              true,
-            ),
+          onPress: () => setMenu('block'),
         },
       ];
 
@@ -1518,7 +1937,7 @@ export function PostCard({
           <Text style={styles.authorName} numberOfLines={1}>
             {post.author.displayName} <Text style={styles.username}>@{post.author.username}</Text>
           </Text>
-          <Text style={styles.time}>{post.createdAt}</Text>
+          {!!post.edited && <Text style={styles.time}>Edited</Text>}
         </View>
         {showFollow && !isMine && (
           <Pressable
@@ -1558,41 +1977,29 @@ export function PostCard({
         {post.media?.[0] && post.media[0].type === 'video' && <PostVideo uri={post.media[0].uri} />}
       </View>
 
-      {whyOpen && (
+      {whyOpen && !!post.why && (
         <View style={[styles.whyBox, { backgroundColor: soft, borderLeftColor: tint }]}>
           <Text style={[styles.whyLabel, { color: tint }]}>Why?</Text>
-          <Text style={styles.whyText}>{post.why ?? 'No reason shared yet.'}</Text>
+          <Text style={styles.whyText}>{post.why}</Text>
           <View style={styles.whyActions}>
-            {!!post.why && (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Like this reason"
-                  onPress={() => void reactToWhy('like')}
-                  style={styles.whyReact}
-                >
-                  <Icon name="heart" size={15} color={colors.success} />
-                  <Text style={styles.actionCount}>{whyLikes}</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Dislike this reason"
-                  onPress={() => void reactToWhy('dislike')}
-                  style={styles.whyReact}
-                >
-                  <Icon name="thumbDown" size={15} color={colors.danger} />
-                  <Text style={styles.actionCount}>{whyDislikes}</Text>
-                </Pressable>
-              </>
-            )}
-            {post.askWhy !== false && (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push(`/ask-why-threads?postId=${post.id}`)}
-              >
-                <Text style={[styles.whyButtonText, { color: tint }]}>Ask why</Text>
-              </Pressable>
-            )}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Agree with this reason"
+              onPress={() => void reactToWhy('like')}
+              style={styles.whyReact}
+            >
+              <Icon name="heart" size={15} color={colors.success} />
+              <Text style={styles.actionCount}>{whyLikes}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Disagree with this reason"
+              onPress={() => void reactToWhy('dislike')}
+              style={styles.whyReact}
+            >
+              <FlipHeart size={15} color={colors.danger} />
+              <Text style={styles.actionCount}>{whyDislikes}</Text>
+            </Pressable>
           </View>
         </View>
       )}
@@ -1602,26 +2009,23 @@ export function PostCard({
       <View style={[styles.postActions, compact && { gap: 0 }]}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Like post"
+          accessibilityLabel="Agree"
+          accessibilityHint="Double tap quickly to disagree"
           accessibilityState={{ selected: reacted }}
-          onPress={() => void toggleReaction('like')}
+          onPress={onHeartPress}
           style={[styles.actionPill, reacted && { backgroundColor: colors.successSoft }]}
         >
-          <Icon
-            name={reacted ? 'heart' : 'heartOutline'}
-            size={18}
-            color={reacted ? colors.success : colors.muted}
-          />
+          <LogoIcon kind={reacted ? 'agreed' : 'neutral'} size={18} />
           <Text style={[styles.actionCount, reacted && { color: colors.success }]}>{likes}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Dislike post"
+          accessibilityLabel="Disagree"
           accessibilityState={{ selected: disliked }}
           onPress={() => void toggleReaction('dislike')}
           style={[styles.actionPill, disliked && { backgroundColor: colors.dangerSoft }]}
         >
-          <Icon name="thumbDown" size={18} color={disliked ? colors.danger : colors.muted} />
+          <LogoIcon kind={disliked ? 'disagreed' : 'neutral'} size={18} />
           <Text style={[styles.actionCount, disliked && { color: colors.danger }]}>{dislikes}</Text>
         </Pressable>
         <Pressable
@@ -1637,9 +2041,9 @@ export function PostCard({
           accessibilityRole="button"
           accessibilityLabel={saved ? 'Remove from favourites' : 'Save to favourites'}
           onPress={() => void toggleSaved()}
-          style={styles.actionPill}
+          style={[styles.actionPill, saved && { backgroundColor: colors.primary }]}
         >
-          <Icon name="bookmark" size={18} color={saved ? colors.primary : colors.muted} />
+          <Icon name="bookmark" size={18} color={saved ? colors.white : colors.muted} />
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -1650,7 +2054,7 @@ export function PostCard({
           <Icon name="share" size={18} color={colors.muted} />
         </Pressable>
         <View style={{ flex: 1 }} />
-        {(post.why || post.askWhy !== false) && (
+        {post.why ? (
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: whyOpen }}
@@ -1662,28 +2066,70 @@ export function PostCard({
               <Icon name="chevronDown" size={16} />
             </View>
           </Pressable>
+        ) : (
+          post.askWhy !== false &&
+          !askedWhy && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                askedWhyPosts.add(post.id);
+                setAskedWhy(true);
+                router.push(`/ask-why-threads?postId=${post.id}`);
+              }}
+              style={styles.whyButton}
+            >
+              <Text style={styles.whyButtonText}>Ask why</Text>
+            </Pressable>
+          )
         )}
       </View>
 
-      <FloatingHearts trigger={burst} color={disliked ? colors.danger : colors.success} />
+      <FloatingHearts trigger={agreeBurst} color={colors.success} label="Agree" />
+      <FloatingHearts trigger={disagreeBurst} color={colors.danger} label="Disagree" flip />
+      <FloatingHearts trigger={savedBurst} color={colors.primary} label="Favourites" count={0} />
       <ActionMenu
         visible={menu === 'options'}
         title="Post options"
         actions={optionActions}
         onClose={() => setMenu('none')}
       />
-      <ActionMenu
+      <ReportDialog
         visible={menu === 'report'}
-        title="Why are you reporting this?"
-        actions={reportReasons.map((reason) => ({
-          label: reason,
-          onPress: () =>
-            void run(async () => {
-              await feedService.report(post.id, reason);
-              setNote('Thanks. This post has been reported to the Moodflik team.');
-            }, 'We could not report this post.'),
-        }))}
-        onClose={() => setMenu('none')}
+        username={post.author.username}
+        onCancel={() => setMenu('none')}
+        onSubmit={(reason, details) => {
+          setMenu('none');
+          void run(async () => {
+            await feedService.report(post.id, details ? `${reason}: ${details}` : reason);
+            setNote('Thanks. This post has been reported to the Moodflik team.');
+          }, 'We could not report this post.');
+        }}
+      />
+      <MuteDialog
+        visible={menu === 'mute'}
+        username={post.author.username}
+        onCancel={() => setMenu('none')}
+        onConfirm={() => {
+          setMenu('none');
+          void run(
+            () => profileService.mute(post.author.id),
+            'We could not mute this user.',
+            true,
+          );
+        }}
+      />
+      <BlockDialog
+        visible={menu === 'block'}
+        username={post.author.username}
+        onCancel={() => setMenu('none')}
+        onConfirm={() => {
+          setMenu('none');
+          void run(
+            () => profileService.block(post.author.id),
+            'We could not block this user.',
+            true,
+          );
+        }}
       />
       <ActionMenu
         visible={menu === 'delete'}
@@ -1726,7 +2172,10 @@ export function CommentItem({ comment }: { comment: Comment }) {
 }
 
 export function ThreadItem({ thread, onPress }: { thread: Thread; onPress: () => void }) {
-  const dislike = isDislikeMood(thread.title);
+  // Colour comes from which side the post lives on, never from guessing at the wording.
+  const dislike = thread.post.type ? thread.post.type === 'dislike' : isDislikeMood(thread.title);
+  const tint = dislike ? colors.danger : colors.success;
+  const hashtag = `#${thread.title.replace(/[\s’']+/g, '')}`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -1740,19 +2189,23 @@ export function ThreadItem({ thread, onPress }: { thread: Thread; onPress: () =>
             { backgroundColor: dislike ? colors.dangerSoft : colors.successSoft },
           ]}
         >
-          <Icon name="tag" size={18} color={dislike ? colors.danger : colors.success} />
+          <Icon name="tag" size={18} color={tint} />
         </View>
         <View style={{ flex: 1 }}>
-          <AppText variant="h3" color={colors.darkText}>
-            {thread.title}
+          <AppText variant="h3" color={tint}>
+            {hashtag}
           </AppText>
           <AppText variant="caption" color={colors.muted}>
-            {thread.comments} comments · {thread.createdAt}
+            {thread.comments} comments
           </AppText>
         </View>
         <Icon name="chevronRight" size={18} color={colors.muted} />
       </View>
-      <AppText numberOfLines={2}>{thread.post.content}</AppText>
+      <View style={[styles.bubble, { backgroundColor: tint }]}>
+        <Text numberOfLines={3} style={styles.bubbleText}>
+          {thread.post.content}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -2285,24 +2738,56 @@ const styles = StyleSheet.create({
     fontSize: 16,
   },
 
-  moodToggle: {
-    flexDirection: 'row',
-    padding: 4,
-    borderRadius: radius.pill,
-    backgroundColor: colors.surface,
-    ...layout.shadow,
-    shadowOpacity: 0.05,
-  },
-  moodToggleHalf: {
+  moodTiles: { flexDirection: 'row', gap: spacing.md },
+  moodTile: {
     flex: 1,
-    minHeight: 44,
-    borderRadius: radius.pill,
+    minHeight: 120,
+    borderRadius: radius.md,
+    padding: spacing.md,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
+    gap: spacing.xs,
   },
-  moodToggleText: { fontFamily: fonts.nunitoBold, fontSize: 14 },
+  moodTileText: {
+    flex: 1,
+    fontFamily: fonts.nunitoSemiBold,
+    fontSize: 17,
+    lineHeight: 24,
+    color: colors.white,
+  },
+  moodTileEmoji: { width: 30, height: 30 },
+  moodSelect: {
+    borderWidth: 1,
+    borderColor: colors.lighterGray,
+    borderRadius: radius.sm,
+    backgroundColor: colors.background,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.md,
+  },
+  moodSelectText: { ...typography.body, color: colors.text },
+  moodOption: { paddingHorizontal: spacing.md, paddingVertical: spacing.lg },
+  moodOptionDivider: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.muted,
+  },
+  moodOptionText: { ...typography.body, color: colors.darkText },
+  moodBar: { height: SLIDER_HEIGHT, justifyContent: 'center' },
+  moodBarTrack: {
+    height: SLIDER_BAR,
+    borderRadius: SLIDER_BAR / 2,
+    overflow: 'hidden',
+    backgroundColor: colors.primaryLight,
+  },
+  moodBarHalf: { position: 'absolute', top: 0, bottom: 0, width: '50%' },
+  moodBarThumb: {
+    position: 'absolute',
+    top: (SLIDER_HEIGHT - SLIDER_THUMB) / 2,
+    width: SLIDER_THUMB,
+    height: SLIDER_THUMB,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  moodBarThumbFill: { borderRadius: SLIDER_THUMB / 2 },
 
   avatar: {
     alignItems: 'center',
@@ -2325,45 +2810,6 @@ const styles = StyleSheet.create({
   },
   listCopy: { flex: 1, gap: 2 },
   profileHeader: { alignItems: 'center', gap: spacing.xs },
-  moodPill: {
-    height: SLIDER_HEIGHT,
-    borderRadius: SLIDER_HEIGHT / 2,
-    overflow: 'hidden',
-    ...layout.shadow,
-  },
-  moodPillTrack: { ...StyleSheet.absoluteFill, flexDirection: 'row' },
-  moodPillHalf: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs,
-    paddingHorizontal: spacing.sm,
-  },
-  moodPillLabelOn: {
-    fontFamily: fonts.nunitoBold,
-    fontSize: 13,
-    color: colors.white,
-    flexShrink: 1,
-  },
-  moodPillThumb: {
-    position: 'absolute',
-    left: SLIDER_PAD,
-    top: SLIDER_PAD,
-    height: SLIDER_HEIGHT - SLIDER_PAD * 2,
-    borderRadius: (SLIDER_HEIGHT - SLIDER_PAD * 2) / 2,
-    backgroundColor: colors.surface,
-    ...layout.shadowStrong,
-  },
-  moodPillThumbContent: {
-    ...StyleSheet.absoluteFill,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs,
-    paddingHorizontal: spacing.sm,
-  },
-  moodPillLabel: { fontFamily: fonts.nunitoBold, fontSize: 13, flexShrink: 1 },
   floatingHearts: {
     position: 'absolute',
     left: spacing.lg + 8,
@@ -2372,6 +2818,80 @@ const styles = StyleSheet.create({
     height: 0,
   },
   floatingHeart: { position: 'absolute', left: 0, bottom: 0 },
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: colors.overlay,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: spacing.md,
+  },
+  dialogCard: {
+    width: '100%',
+    maxWidth: 520,
+    maxHeight: '88%',
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    overflow: 'hidden',
+  },
+  dialogHeader: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.lighterGray,
+  },
+  dialogTitle: { fontFamily: fonts.nunitoBold, fontSize: 18, color: colors.darkText },
+  dialogBody: { padding: spacing.lg, gap: spacing.md },
+  dialogText: { ...typography.body, color: colors.text },
+  dialogBullet: { paddingLeft: spacing.sm },
+  dialogHeading: { fontFamily: fonts.nunitoBold, fontSize: 20, color: colors.darkText },
+  dialogQuestion: { fontFamily: fonts.nunitoBold, fontSize: 15, color: colors.darkText },
+  dialogCaption: { ...typography.caption, color: colors.muted },
+  dialogInput: {
+    minHeight: 84,
+    borderWidth: 1,
+    borderColor: colors.lighterGray,
+    borderRadius: radius.sm,
+    padding: spacing.sm,
+    textAlignVertical: 'top',
+    color: colors.text,
+  },
+  dialogFooter: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.sm,
+    padding: spacing.md,
+    backgroundColor: colors.background,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.lighterGray,
+  },
+  dialogButton: {
+    minHeight: 40,
+    minWidth: 92,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dialogButtonText: { fontFamily: fonts.nunitoBold, fontSize: 15, color: colors.text },
+  radioRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: 32 },
+  radio: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    borderColor: colors.muted,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  radioDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.primary },
+  radioLabel: { ...typography.body, color: colors.text, flexShrink: 1 },
+  floatingWord: {
+    position: 'absolute',
+    left: 28,
+    bottom: 0,
+    fontFamily: fonts.nunitoBold,
+    fontSize: 16,
+  },
   menuAction: {
     minHeight: layout.touchTarget,
     justifyContent: 'center',
@@ -2381,6 +2901,7 @@ const styles = StyleSheet.create({
   menuActionText: { fontFamily: fonts.nunitoSemiBold, fontSize: 16, color: colors.darkText },
   whyActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: spacing.md,
     marginTop: spacing.xs,
@@ -2431,11 +2952,13 @@ const styles = StyleSheet.create({
     fontFamily: fonts.nunitoMedium,
     fontStyle: 'italic',
     fontSize: 26,
-    lineHeight: 34,
+    lineHeight: 36,
     color: colors.darkText,
     marginTop: spacing.xs,
+    marginBottom: spacing.sm,
+    paddingRight: 8,
   },
-  moodCompact: { fontSize: 22, lineHeight: 28 },
+  moodCompact: { fontSize: 20, lineHeight: 28, marginBottom: spacing.sm },
   bubble: { borderRadius: radius.md, borderTopLeftRadius: 4, padding: spacing.md, gap: spacing.md },
   bubbleText: {
     fontFamily: fonts.nunitoSemiBold,
@@ -2449,7 +2972,14 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     backgroundColor: colors.overlay,
   },
-  whyBox: { borderLeftWidth: 3, borderRadius: radius.sm, padding: spacing.md, gap: 2 },
+  whyBox: {
+    borderLeftWidth: 3,
+    borderRadius: radius.sm,
+    padding: spacing.md,
+    gap: 2,
+    alignSelf: 'stretch',
+    overflow: 'hidden',
+  },
   whyLabel: { fontFamily: fonts.nunitoBold, fontSize: 13 },
   whyText: { ...typography.body, color: colors.text },
   postActions: {

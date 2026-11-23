@@ -22,6 +22,27 @@ class PostShowSerializer(serializers.ModelSerializer):
     tagged_users = serializers.SerializerMethodField()
     is_like_dislike = serializers.SerializerMethodField(read_only=True)
     is_muted = serializers.SerializerMethodField("get_muted")
+    is_following = serializers.SerializerMethodField()
+    follow_request_status = serializers.SerializerMethodField()
+
+    def get_is_following(self, obj):
+        try:
+            user = self.context.get("request").user
+            return Follow.objects.filter(follower=user, following=obj.posted_by).exists()
+        except Exception:
+            return False
+
+    def get_follow_request_status(self, obj):
+        try:
+            user = self.context.get("request").user
+            follow_request = (
+                FollowRequest.objects.filter(sender=user, receiver=obj.posted_by)
+                .order_by("-created_at")
+                .first()
+            )
+            return follow_request.status if follow_request else None
+        except Exception:
+            return None
 
     def get_tagged_users(self, obj):
         return obj.tagged.all().values(
@@ -121,6 +142,8 @@ class PostShowSerializer(serializers.ModelSerializer):
         fields = [
             "uuid",
             "user",
+            "is_following",
+            "follow_request_status",
             "first_name",
             "last_name",
             "photo_url",

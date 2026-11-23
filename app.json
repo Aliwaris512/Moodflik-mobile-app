@@ -4,7 +4,7 @@
     "slug": "moodflik-expo",
     "version": "1.0.0",
     "orientation": "default",
-    "icon": "./assets/moodflik/app-icon.png",
+    "icon": "./assets/moodflik/icon.png",
     "scheme": "moodflikexpo",
     "userInterfaceStyle": "light",
     "ios": {
@@ -14,9 +14,9 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#6D0AC7",
-        "foregroundImage": "./assets/moodflik/app-icon.png",
-        "monochromeImage": "./assets/moodflik/app-icon.png"
+        "backgroundColor": "#6B0AC4",
+        "foregroundImage": "./assets/moodflik/icon-foreground.png",
+        "monochromeImage": "./assets/moodflik/icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.moodflik.app",
@@ -31,7 +31,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#6D0AC7",
+          "backgroundColor": "#6B0AC4",
           "image": "./assets/moodflik/splash.png",
           "imageWidth": 180
         }
@@ -51,7 +51,8 @@
           "color": "#1BDAB5"
         }
       ],
-      "expo-video"
+      "expo-video",
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true,

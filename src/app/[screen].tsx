@@ -13,6 +13,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
@@ -32,6 +33,7 @@ import {
   ActionMenu,
   AppHeader,
   Avatar,
+  BlockDialog,
   BottomTabs,
   Button,
   Card,
@@ -48,6 +50,7 @@ import {
   MoodSelector,
   MoodSlider,
   MoodToggle,
+  MuteDialog,
   NavRail,
   NotificationItem,
   PostCard,
@@ -291,6 +294,19 @@ function PageTitle({
 
 /** Lets the user pick a photo; resolves to null when cancelled or permission is refused. */
 async function pickPhoto(aspect: [number, number], purpose: string) {
+  // Google Play requires consent to the data policy before a profile or cover photo is uploaded.
+  const accepted = await new Promise<boolean>((resolve) =>
+    Alert.alert(
+      'Data policy',
+      `Moodflik will upload and store the photo you choose so it can appear on your profile, as described in our Policy & Data Use. Do you accept?`,
+      [
+        { text: 'Deny', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Accept', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    ),
+  );
+  if (!accepted) return null;
   const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
   if (!permission.granted) {
     Alert.alert('Permission required', `Allow photo access to change your ${purpose}.`);
@@ -437,6 +453,30 @@ function SignUp() {
   const set = (key: keyof typeof form) => (value: string) =>
     setForm((current) => ({ ...current, [key]: key === 'dob' ? formatDob(value) : value }));
 
+  const [iosPicker, setIosPicker] = useState(false);
+  const pickedDob = (date: Date) =>
+    set('dob')(
+      `${String(date.getDate()).padStart(2, '0')}${String(date.getMonth() + 1).padStart(2, '0')}${date.getFullYear()}`,
+    );
+  // Start the calendar on the date already typed, or a sensible adult age.
+  const dobStart = () => {
+    const [day, month, year] = form.dob.split('/').map(Number);
+    const typed = new Date(year, (month || 1) - 1, day || 1);
+    return form.dob.length === 10 && !Number.isNaN(typed.getTime())
+      ? typed
+      : new Date(new Date().getFullYear() - 18, 0, 1);
+  };
+  const openDobPicker = () => {
+    if (Platform.OS === 'android') {
+      DateTimePickerAndroid.open({
+        value: dobStart(),
+        mode: 'date',
+        maximumDate: new Date(),
+        onChange: (_event, date) => date && pickedDob(date),
+      });
+    } else setIosPicker((open) => !open);
+  };
+
   const submit = async () => {
     const next: typeof errors = {};
     if (!form.firstName.trim()) next.firstName = 'Required';
@@ -536,11 +576,21 @@ function SignUp() {
           onChangeText={set('dob')}
           placeholder="Date of Birth (DD/MM/YYYY)"
           rightIcon="calendar"
+          onRightPress={openDobPicker}
           keyboardType="number-pad"
           maxLength={10}
           error={errors.dob}
           hint="You must be aged 13 or over to sign up!"
         />
+        {iosPicker && Platform.OS === 'ios' && (
+          <DateTimePicker
+            value={dobStart()}
+            mode="date"
+            display="spinner"
+            maximumDate={new Date()}
+            onChange={(_event, date) => date && pickedDob(date)}
+          />
+        )}
         <View style={styles.fieldGroup}>
           <Text style={styles.fieldLabel}>Gender</Text>
           <View style={styles.chipRow}>
@@ -960,7 +1010,7 @@ function ComposerPrompt() {
       style={({ pressed }) => [styles.prompt, pressed && { opacity: 0.85 }]}
     >
       <Avatar user={me} size={40} />
-      <Text style={styles.promptText}>What are you loving or disliking?</Text>
+      <Text style={styles.promptText}>What’s got you smiling 😊 or getting on your nerves 😠 today?</Text>
       <View style={styles.promptIcon}>
         <Icon name="add" size={20} color={colors.white} />
       </View>
@@ -1267,6 +1317,7 @@ function Profile({ userId }: { userId?: string }) {
   const [follow, setFollow] = useState<FollowState>('none');
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [dialog, setDialog] = useState<'none' | 'mute' | 'block'>('none');
 
   const load = useCallback(async () => {
     if (!targetId) return;
@@ -1534,30 +1585,35 @@ function Profile({ userId }: { userId?: string }) {
         title={`@${user.username}`}
         onClose={() => setMenuOpen(false)}
         actions={[
-          {
-            label: 'Mute',
-            onPress: () =>
-              void profileService
-                .mute(user.id)
-                .then(() =>
-                  Alert.alert('Muted', `You will no longer see @${user.username} in your feed.`),
-                )
-                .catch((reason: unknown) =>
-                  Alert.alert('Mute', messageOf(reason, 'Unable to mute.')),
-                ),
-          },
-          {
-            label: 'Block',
-            tone: 'danger',
-            onPress: () =>
-              void profileService
-                .block(user.id)
-                .then(() => router.back())
-                .catch((reason: unknown) =>
-                  Alert.alert('Block', messageOf(reason, 'Unable to block.')),
-                ),
-          },
+          { label: 'Mute', onPress: () => setDialog('mute') },
+          { label: 'Block', tone: 'danger', onPress: () => setDialog('block') },
         ]}
+      />
+      <MuteDialog
+        visible={dialog === 'mute'}
+        username={user.username}
+        onCancel={() => setDialog('none')}
+        onConfirm={() => {
+          setDialog('none');
+          void profileService
+            .mute(user.id)
+            .then(() =>
+              Alert.alert('Muted', `You will no longer see @${user.username} in your feed.`),
+            )
+            .catch((reason: unknown) => Alert.alert('Mute', messageOf(reason, 'Unable to mute.')));
+        }}
+      />
+      <BlockDialog
+        visible={dialog === 'block'}
+        username={user.username}
+        onCancel={() => setDialog('none')}
+        onConfirm={() => {
+          setDialog('none');
+          void profileService
+            .block(user.id)
+            .then(() => router.back())
+            .catch((reason: unknown) => Alert.alert('Block', messageOf(reason, 'Unable to block.')));
+        }}
       />
     </Shell>
   );
@@ -1646,8 +1702,8 @@ function ListPage({ type }: { type: 'followers' | 'followings' }) {
 /* ------------------------------------------------------------------ */
 
 function CreatePost({ edit = false }) {
-  const { postId } = useLocalSearchParams<{ postId?: string }>();
-  const [side, setSide] = useState<MoodSide>('love');
+  const { postId, side: startSide } = useLocalSearchParams<{ postId?: string; side?: string }>();
+  const [side, setSide] = useState<MoodSide>(startSide === 'dislike' ? 'dislike' : 'love');
   const [mood, setMood] = useState('');
   const [content, setContent] = useState('');
   const [why, setWhy] = useState('');
@@ -1715,9 +1771,19 @@ function CreatePost({ edit = false }) {
         mediaFile,
         mediaUrl,
       };
-      if (edit && postId) await postService.update(postId, input);
-      else await postService.create(input);
-      router.replace('/home');
+      if (edit && postId) {
+        await postService.update(postId, input);
+        router.replace('/home');
+      } else {
+        await postService.create(input);
+        // After a like post, offer to balance it with a dislike post.
+        if (side === 'love') {
+          Alert.alert('Posted!', 'Would you also like to make a dislike post?', [
+            { text: 'No', style: 'cancel', onPress: () => router.replace('/home') },
+            { text: 'Yes', onPress: () => router.replace('/create-post?side=dislike') },
+          ]);
+        } else router.replace('/home');
+      }
     } catch (reason: unknown) {
       setError(messageOf(reason, 'Unable to save this post.'));
     } finally {
@@ -1732,7 +1798,7 @@ function CreatePost({ edit = false }) {
         <Screen>
           <PageTitle
             title={edit ? 'Edit your mood' : 'Share your mood'}
-            subtitle="Tell the community what you love or dislike."
+            subtitle="What’s got you smiling or getting on your nerves today?"
           />
           {booting ? (
             <StateView type="loading" message="Loading post…" />
@@ -1845,18 +1911,30 @@ function Comments() {
     const timer = setTimeout(() => void load(), 0);
     return () => clearTimeout(timer);
   }, [load]);
+  const sendLock = useRef(false);
   const send = async () => {
-    if (!comment.trim() || !postId || sending) return;
+    // The ref blocks a second tap before the screen has re-rendered with `sending` set.
+    if (!comment.trim() || !postId || sending || sendLock.current) return;
+    sendLock.current = true;
+    const before = items.length;
     try {
       setSending(true);
       setError('');
-      const created = await commentsService.create(postId, comment);
-      setItems((current) => [...current, created]);
-      setPost((current) => (current ? { ...current, comments: current.comments + 1 } : current));
+      await commentsService.create(postId, comment);
       setComment('');
     } catch (reason: unknown) {
-      setError(messageOf(reason, 'We could not post your comment.'));
+      // The comment may have been saved even though the reply was unusable, so check the server
+      // before telling the user it failed (and tempting them to post it again).
+      const fresh = await commentsService.list(postId).catch(() => null);
+      if (fresh && fresh.length > before) setComment('');
+      else setError(messageOf(reason, 'We could not post your comment.'));
     } finally {
+      const fresh = await commentsService.list(postId).catch(() => null);
+      if (fresh) {
+        setItems(fresh);
+        setPost((current) => (current ? { ...current, comments: fresh.length } : current));
+      }
+      sendLock.current = false;
       setSending(false);
     }
   };
@@ -2194,9 +2272,9 @@ function Inbox() {
       `${user.displayName} ${user.username}`.toLowerCase().includes(normalized),
   );
   return (
-    <Shell title="Messages" actions={false}>
+    <Shell title="DMs" actions={false}>
       <Screen>
-        <PageTitle title="Messages" />
+        <PageTitle title="DMs" />
         <SearchBar value={query} onChangeText={setQuery} placeholder="Search conversations" />
         {loading ? (
           <StateView type="loading" message="Loading conversations…" />
@@ -2381,10 +2459,17 @@ function Chat() {
       setSending(true);
       setError('');
       setInfo('');
-      if (roomId && socket.current?.send({ message: text })) {
+      let activeRoom = roomId;
+      if (!activeRoom && !participant.isFollowing) {
+        // The other person may have accepted our request since this chat was opened.
+        const rooms = await chatService.listConversations(me.id);
+        activeRoom = rooms.find((item) => item.participant.id === participant.id)?.id;
+        if (activeRoom) setRoomId(activeRoom);
+      }
+      if (activeRoom && socket.current?.send({ message: text })) {
         setMessage('');
-      } else if (roomId || participant.isFollowing) {
-        const sent = await chatService.send(participant.id, text, roomId);
+      } else if (activeRoom || participant.isFollowing) {
+        const sent = await chatService.send(participant.id, text, activeRoom);
         setRoomId(sent.roomId);
         setMessages((current) => mergeMessages(current, [sent.message]));
         setMessage('');
@@ -2624,7 +2709,10 @@ function Invite() {
     try {
       await Share.share({
         message:
-          'Come share your moods with me on Moodflik — what you love, what you can’t stand, and why. https://www.moodflik.com/',
+          'Come share your moods with me on Moodflik — what you love, what you can’t stand, and why.' +
+          '\n\nWebsite: https://www.moodflik.com/' +
+          '\nGoogle Play: https://play.google.com/store/apps/details?id=com.moodflik' +
+          '\nApp Store: https://apps.apple.com/us/app/moodflik/id6466197497',
       });
     } catch (reason: unknown) {
       setError(messageOf(reason, 'We could not open sharing.'));
@@ -2636,10 +2724,9 @@ function Invite() {
         <Screen>
           <Text style={styles.inviteTitle}>Share the joy of Moodflik.</Text>
           <Text style={styles.inviteBody}>
-            Life’s too good (and too frustrating) to keep your moods to yourself! ❤️ Invite your
-            friends to join Moodflik and let them share what they love, what they can’t stand, and
-            why—all in one colourful, fun community. Send an invite via SMS, social media, or email
-            ✉️ and make every mood count together!
+            {
+              "Life's too good (and too frustrating 😅) to keep your moods to yourself! 💚❤️ Invite your friends to join Moodflik and let them share what they love 😍, what they can't stand 😤, and why—all in one colourful, fun community. Send an invite via SMS 📱, social media 🌍, or email ✉️ and make every mood count together!"
+            }
           </Text>
           <Button
             label="Send invite via SMS/Social media"
@@ -3452,10 +3539,11 @@ function SettingsPage({ route }: { route: string }) {
 /* ------------------------------------------------------------------ */
 
 export default function DynamicScreen() {
-  const { screen, userId, postId } = useLocalSearchParams<{
+  const { screen, userId, postId, side } = useLocalSearchParams<{
     screen: string;
     userId?: string;
     postId?: string;
+    side?: string;
   }>();
   const auth = useAuth();
   const rawRoute = Array.isArray(screen) ? screen[0] : screen;
@@ -3496,7 +3584,7 @@ export default function DynamicScreen() {
   if (route === 'user-profile') return <Profile key={userId} userId={userId} />;
   if (route === 'followers' || route === 'followings') return <ListPage type={route} />;
   if (route === 'create-post' || route === 'edit-post')
-    return <CreatePost edit={route === 'edit-post'} />;
+    return <CreatePost key={`${route}-${side ?? ''}`} edit={route === 'edit-post'} />;
   if (route === 'comments' || route === 'single-post') return <Comments />;
   if (route === 'notifications') return <Notifications />;
   if (route === 'direct-message') return <Inbox />;

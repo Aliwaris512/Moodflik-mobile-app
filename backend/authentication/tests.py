@@ -382,6 +382,25 @@ class AppFlowTests(APITestCase):
         invite = a.post("/api/invite_user/", {"email": "friend@example.com"}, format="json")
         self.assertEqual(invite.status_code, 200, invite.content)
 
+    def test_invite_refuses_existing_members(self):
+        a, _ = self.make_user("alice")
+        self.make_user("bob")
+        invite = a.post("/api/invite_user/", {"email": "Bob@Example.com"}, format="json")
+        self.assertEqual(invite.status_code, 400, invite.content)
+        self.assertEqual(invite.json()["Error"], "User is already a member of Moodflik")
+
+    def test_feed_includes_follow_state(self):
+        a, a_id = self.make_user("alice")
+        b, _ = self.make_user("bob")
+        post_id = self.create_post(a)
+        before = b.get(f"/api/post_by_id/{post_id}").json()
+        self.assertFalse(before["is_following"])
+        self.assertIsNone(before["follow_request_status"])
+        sent = b.post("/api/send_follow_request/", {"receiver": a_id}, format="json")
+        self.assertEqual(sent.status_code, 200, sent.content)
+        after = b.get(f"/api/post_by_id/{post_id}").json()
+        self.assertTrue(after["is_following"] or after["follow_request_status"] == "pending")
+
     # ------------------------------------------------------------ threads
     def test_ask_why_threads(self):
         a, _ = self.make_user("alice")
