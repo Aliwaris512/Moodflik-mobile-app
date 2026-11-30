@@ -10,7 +10,8 @@
     "ios": {
       "icon": "./assets/expo.icon",
       "supportsTablet": true,
-      "bundleIdentifier": "com.moodflik.app"
+      "bundleIdentifier": "com.moodflik.app",
+      "associatedDomains": ["applinks:www.moodflik.com", "applinks:moodflik.com"]
     },
     "android": {
       "adaptiveIcon": {
@@ -20,7 +21,26 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.moodflik.app",
-      "versionCode": 1
+      "versionCode": 1,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "www.moodflik.com",
+              "pathPrefix": "/post"
+            },
+            {
+              "scheme": "https",
+              "host": "moodflik.com",
+              "pathPrefix": "/post"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "output": "server",

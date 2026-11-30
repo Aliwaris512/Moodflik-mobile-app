@@ -30,6 +30,7 @@ import { colors, fonts, layout, radius, spacing, typography } from '@/constants/
 import { RAIL_WIDTH, useResponsive } from '@/hooks/use-responsive';
 import { useAuth } from '@/context/AuthContext';
 import { askWhyService, feedService, postService, profileService } from '@/services/repositories';
+import { useFollowState } from '@/services/followState';
 import type {
   Comment,
   Conversation,
@@ -568,6 +569,7 @@ export function Button({
   disabled = false,
   loading = false,
   icon,
+  extraIcon,
   size = 'md',
   style,
 }: {
@@ -577,6 +579,8 @@ export function Button({
   disabled?: boolean;
   loading?: boolean;
   icon?: IconName;
+  /** A second icon shown after `icon`. */
+  extraIcon?: IconName;
   size?: 'sm' | 'md';
   style?: StyleProp<ViewStyle>;
 }) {
@@ -618,6 +622,7 @@ export function Button({
             {label}
           </Text>
           {icon && <Icon name={icon} size={size === 'sm' ? 16 : 20} color={fg} />}
+          {extraIcon && <Icon name={extraIcon} size={size === 'sm' ? 16 : 20} color={fg} />}
         </>
       )}
     </Pressable>
@@ -719,14 +724,23 @@ export function AppIconButton({
   onPress,
   children,
   tone = 'plain',
-}: PropsWithChildren<{ label: string; onPress: () => void; tone?: 'plain' | 'soft' | 'solid' }>) {
+  disabled = false,
+}: PropsWithChildren<{
+  label: string;
+  onPress: () => void;
+  tone?: 'plain' | 'soft' | 'solid';
+  disabled?: boolean;
+}>) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
       hitSlop={8}
       onPress={onPress}
       style={({ pressed }) => [
+        disabled && styles.disabled,
         styles.iconButton,
         tone === 'soft' && { backgroundColor: colors.primarySoft },
         tone === 'solid' && { backgroundColor: colors.primary },
@@ -799,6 +813,9 @@ export function SearchBar({
 /* Moods                                                               */
 /* ------------------------------------------------------------------ */
 
+/** Public web address used in shared links. */
+const SHARE_BASE_URL = 'https://www.moodflik.com';
+
 export type MoodSide = 'love' | 'dislike';
 
 export const isDislikeMood = (mood: string) =>
@@ -812,7 +829,7 @@ export const moodOptions: Record<MoodSide, string[]> = {
     "I'm so grateful",
     "I'm feeling super motivated",
   ],
-  dislike: ["I dislike", "I'm frustrated", "I'm upset", "I'm angry", "I'm P****d"],
+  dislike: ['I dislike', "I'm frustrated", "I'm upset", "I'm angry", "I'm P****d"],
 };
 
 const MOOD_SMILE = 'What’s got you smiling today?';
@@ -905,7 +922,12 @@ function createSliderController(initial: MoodSide, onSide: (side: MoodSide) => v
   // How far the heart is pulled from the centre while a finger drags it; it springs back on release.
   const drag = new Animated.Value(0);
   const recentre = () =>
-    Animated.spring(drag, { toValue: 0, useNativeDriver: true, damping: 16, stiffness: 220 }).start();
+    Animated.spring(drag, {
+      toValue: 0,
+      useNativeDriver: true,
+      damping: 16,
+      stiffness: 220,
+    }).start();
   const travel = () => Math.max(1, width * SLIDER_DRAG);
 
   const settle = (target: MoodSide) => {
@@ -1027,7 +1049,10 @@ export function MoodSlider({
       <View pointerEvents="none" style={styles.moodBarTrack}>
         {/* Like: the left half is green. Dislike: the right half is red. The rest stays purple. */}
         <Animated.View
-          style={[styles.moodBarHalf, { left: 0, backgroundColor: colors.success, opacity: loveOpacity }]}
+          style={[
+            styles.moodBarHalf,
+            { left: 0, backgroundColor: colors.success, opacity: loveOpacity },
+          ]}
         />
         <Animated.View
           style={[
@@ -1122,10 +1147,13 @@ export function Avatar({
   user,
   size = 44,
   ring = false,
+  defaultPhoto = false,
 }: {
   user: User;
   size?: number;
   ring?: boolean;
+  /** Show the default no-profile-picture image instead of initials when there is no photo. */
+  defaultPhoto?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const showPhoto = !!user.photoUrl && !failed;
@@ -1143,6 +1171,11 @@ export function Avatar({
           source={{ uri: user.photoUrl }}
           style={{ width: '100%', height: '100%', borderRadius: size / 2 }}
           onError={() => setFailed(true)}
+        />
+      ) : defaultPhoto ? (
+        <Image
+          source={require('../../assets/moodflik/default_profile.png')}
+          style={{ width: '100%', height: '100%', borderRadius: size / 2 }}
         />
       ) : (
         <Text style={[styles.avatarText, { fontSize: size * 0.38 }]}>
@@ -1392,10 +1425,48 @@ function HeartBurst({
 }
 
 /** The Moodflik "disagree" heart: the same heart, upside down. */
-function FlipHeart({ size, color }: { size: number; color: string }) {
+export function FlipHeart({ size, color }: { size: number; color: string }) {
   return (
     <View style={{ transform: [{ rotate: '180deg' }] }}>
       <Icon name="heart" size={size} color={color} />
+    </View>
+  );
+}
+
+/** The old app's two overlapping speech bubbles: the comment icon for a post's Why. */
+export function WhyCommentIcon({
+  size = 18,
+  color = colors.muted,
+}: {
+  /** Height in points; the picture is a little wider than tall. */
+  size?: number;
+  color?: string;
+}) {
+  return (
+    <Image
+      source={require('../../assets/moodflik/why-comment.png')}
+      style={{ width: size * (207 / 162), height: size, tintColor: color }}
+      resizeMode="contain"
+      accessibilityElementsHidden
+    />
+  );
+}
+
+/** Green heart, a slash, then the upside-down red heart: "things you love and dislike". */
+export function LoveDislikeIcon({ size = 18 }: { size?: number }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: size * 0.3 }}>
+      <Icon name="heart" size={size} color={colors.success} />
+      <View
+        style={{
+          width: 1.5,
+          height: size * 1.2,
+          borderRadius: 1,
+          backgroundColor: colors.muted,
+          transform: [{ rotate: '20deg' }],
+        }}
+      />
+      <FlipHeart size={size} color={colors.danger} />
     </View>
   );
 }
@@ -1479,11 +1550,8 @@ export function ActionMenu({
   );
 }
 
-/** Follow state remembered for the session, so a post's button does not reset when it reappears. */
-const followCache = new Map<string, 'none' | 'pending' | 'approved'>();
 /** Posts whose "Ask why" the user has already used; the option goes away afterwards. */
 const askedWhyPosts = new Set<string>();
-
 
 /* ------------------------------------------------------------------ */
 /* Block, mute and report dialogs                                      */
@@ -1553,9 +1621,7 @@ function DialogButton({
         pressed && { opacity: 0.8 },
       ]}
     >
-      <Text style={[styles.dialogButtonText, color ? { color: colors.white } : null]}>
-        {label}
-      </Text>
+      <Text style={[styles.dialogButtonText, color ? { color: colors.white } : null]}>{label}</Text>
     </Pressable>
   );
 }
@@ -1703,8 +1769,8 @@ export function ReportDialog({
     >
       <Text style={styles.dialogHeading}>🚨 Report @{username}?</Text>
       <Text style={styles.dialogText}>
-        If someone’s behaviour crosses the line — harassment, hate speech, spam, anything that
-        makes Moodflik less safe — please let us know.
+        If someone’s behaviour crosses the line — harassment, hate speech, spam, anything that makes
+        Moodflik less safe — please let us know.
       </Text>
       <Text style={styles.dialogText}>✅ Reports are confidential.</Text>
       <Text style={styles.dialogText}>✅ Our Trust & Safety team reviews every report.</Text>
@@ -1766,14 +1832,7 @@ export function PostCard({
   const [whyOpen, setWhyOpen] = useState(false);
   const [whyLikes, setWhyLikes] = useState(post.whyLikes ?? 0);
   const [whyDislikes, setWhyDislikes] = useState(post.whyDislikes ?? 0);
-  const [follow, setFollow] = useState<'none' | 'pending' | 'approved'>(
-    followCache.get(post.author.id) ??
-      (post.author.isFollowing
-        ? 'approved'
-        : post.author.followRequest === 'pending'
-          ? 'pending'
-          : 'none'),
-  );
+  const [follow, setFollow] = useFollowState(post.author);
   const [askedWhy, setAskedWhy] = useState(askedWhyPosts.has(post.id));
   const [agreeBurst, setAgreeBurst] = useState(0);
   const [disagreeBurst, setDisagreeBurst] = useState(0);
@@ -1785,9 +1844,9 @@ export function PostCard({
     },
     [],
   );
-  const [menu, setMenu] = useState<'none' | 'options' | 'report' | 'delete' | 'mute' | 'block'>(
-    'none',
-  );
+  const [menu, setMenu] = useState<
+    'none' | 'options' | 'report' | 'delete' | 'mute' | 'block' | 'unfollow'
+  >('none');
   const [note, setNote] = useState('');
   const dislike = post.type ? post.type === 'dislike' : isDislikeMood(post.mood);
   const tint = dislike ? colors.danger : colors.success;
@@ -1855,24 +1914,20 @@ export function PostCard({
     const previous = follow;
     try {
       if (previous === 'none') {
-        const next = await profileService.follow(post.author.id);
-        followCache.set(post.author.id, next);
-        setFollow(next);
+        setFollow(await profileService.follow(post.author.id));
       } else {
         setFollow('none');
-        followCache.set(post.author.id, 'none');
         await profileService.unfollow(post.author.id);
       }
     } catch (reason: unknown) {
       setFollow(previous);
-      followCache.set(post.author.id, previous);
       fail(reason, 'We could not update that follow.');
     }
   };
   const sharePost = async () => {
     try {
       const result = await Share.share({
-        message: `${post.author.displayName}: ${post.mood} ${post.content}`,
+        message: `Hey, check out this mood on Moodflik\n${SHARE_BASE_URL}/post/${post.id}`,
       });
       if (result.action === Share.sharedAction) await feedService.share(post.id);
     } catch (reason: unknown) {
@@ -1950,7 +2005,7 @@ export function PostCard({
                   : 'Follow'
             }
             hitSlop={6}
-            onPress={() => void toggleFollow()}
+            onPress={() => (follow === 'none' ? void toggleFollow() : setMenu('unfollow'))}
             style={[styles.followPill, follow !== 'none' && styles.followPillOn]}
           >
             <Icon
@@ -1999,6 +2054,15 @@ export function PostCard({
             >
               <FlipHeart size={15} color={colors.danger} />
               <Text style={styles.actionCount}>{whyDislikes}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Comments on this post"
+              onPress={() => (onComment ? onComment() : router.push(`/comments?postId=${post.id}`))}
+              style={styles.whyReact}
+            >
+              <WhyCommentIcon size={18} color={colors.muted} />
+              <Text style={styles.actionCount}>({post.comments})</Text>
             </Pressable>
           </View>
         </View>
@@ -2053,13 +2117,12 @@ export function PostCard({
         >
           <Icon name="share" size={18} color={colors.muted} />
         </Pressable>
-        <View style={{ flex: 1 }} />
         {post.why ? (
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: whyOpen }}
             onPress={() => setWhyOpen((value) => !value)}
-            style={styles.whyButton}
+            style={[styles.whyButton, styles.whyButtonEnd]}
           >
             <Text style={styles.whyButtonText}>Why?</Text>
             <View style={{ transform: [{ rotate: whyOpen ? '180deg' : '0deg' }] }}>
@@ -2076,7 +2139,7 @@ export function PostCard({
                 setAskedWhy(true);
                 router.push(`/ask-why-threads?postId=${post.id}`);
               }}
-              style={styles.whyButton}
+              style={[styles.whyButton, styles.whyButtonEnd]}
             >
               <Text style={styles.whyButtonText}>Ask why</Text>
             </Pressable>
@@ -2111,11 +2174,7 @@ export function PostCard({
         onCancel={() => setMenu('none')}
         onConfirm={() => {
           setMenu('none');
-          void run(
-            () => profileService.mute(post.author.id),
-            'We could not mute this user.',
-            true,
-          );
+          void run(() => profileService.mute(post.author.id), 'We could not mute this user.', true);
         }}
       />
       <BlockDialog
@@ -2130,6 +2189,21 @@ export function PostCard({
             true,
           );
         }}
+      />
+      <ActionMenu
+        visible={menu === 'unfollow'}
+        title={
+          follow === 'pending' ? 'Cancel follow request?' : `Unfollow @${post.author.username}?`
+        }
+        actions={[
+          {
+            label: follow === 'pending' ? 'Cancel request' : 'Unfollow',
+            tone: 'danger',
+            onPress: () => void toggleFollow(),
+          },
+          { label: 'Keep', onPress: () => undefined },
+        ]}
+        onClose={() => setMenu('none')}
       />
       <ActionMenu
         visible={menu === 'delete'}
@@ -2175,7 +2249,6 @@ export function ThreadItem({ thread, onPress }: { thread: Thread; onPress: () =>
   // Colour comes from which side the post lives on, never from guessing at the wording.
   const dislike = thread.post.type ? thread.post.type === 'dislike' : isDislikeMood(thread.title);
   const tint = dislike ? colors.danger : colors.success;
-  const hashtag = `#${thread.title.replace(/[\s’']+/g, '')}`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -2183,17 +2256,10 @@ export function ThreadItem({ thread, onPress }: { thread: Thread; onPress: () =>
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
     >
       <View style={styles.threadTop}>
-        <View
-          style={[
-            styles.threadIcon,
-            { backgroundColor: dislike ? colors.dangerSoft : colors.successSoft },
-          ]}
-        >
-          <Icon name="tag" size={18} color={tint} />
-        </View>
+        <Avatar user={thread.post.author} size={40} defaultPhoto />
         <View style={{ flex: 1 }}>
           <AppText variant="h3" color={tint}>
-            {hashtag}
+            {thread.title}
           </AppText>
           <AppText variant="caption" color={colors.muted}>
             {thread.comments} comments
@@ -2251,7 +2317,11 @@ export function NotificationItem({
       ]}
     >
       <View>
-        {item.actor ? <Avatar user={item.actor} size={46} /> : <View style={styles.avatar} />}
+        {item.actor ? (
+          <Avatar user={item.actor} size={46} defaultPhoto />
+        ) : (
+          <View style={styles.avatar} />
+        )}
         <View style={[styles.notificationBadge, { backgroundColor: meta.color }]}>
           <Icon name={meta.icon} size={11} color={colors.white} />
         </View>
@@ -2364,11 +2434,14 @@ export function Composer({
   onChangeText,
   onSend,
   placeholder,
+  sending = false,
 }: {
   value: string;
   onChangeText: (value: string) => void;
   onSend: () => void;
   placeholder: string;
+  /** True while a message is being sent: Send is disabled so a second tap cannot repeat it. */
+  sending?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   return (
@@ -2382,7 +2455,7 @@ export function Composer({
         multiline
         accessibilityLabel={placeholder}
       />
-      <AppIconButton label="Send" tone="solid" onPress={onSend}>
+      <AppIconButton label="Send" tone="solid" onPress={onSend} disabled={sending}>
         <Icon name="send" size={18} color={colors.white} />
       </AppIconButton>
     </View>
@@ -2951,14 +3024,16 @@ const styles = StyleSheet.create({
   mood: {
     fontFamily: fonts.nunitoMedium,
     fontStyle: 'italic',
-    fontSize: 26,
+    fontSize: 24,
     lineHeight: 36,
     color: colors.darkText,
     marginTop: spacing.xs,
-    marginBottom: spacing.sm,
+    // Space below the text so descenders (the "g" in "I'm loving") never touch the post box.
+    marginBottom: spacing.md,
+    paddingBottom: 4,
     paddingRight: 8,
   },
-  moodCompact: { fontSize: 20, lineHeight: 28, marginBottom: spacing.sm },
+  moodCompact: { fontSize: 19, lineHeight: 30, marginBottom: spacing.md, paddingBottom: 4 },
   bubble: { borderRadius: radius.md, borderTopLeftRadius: 4, padding: spacing.md, gap: spacing.md },
   bubbleText: {
     fontFamily: fonts.nunitoSemiBold,
@@ -2984,17 +3059,18 @@ const styles = StyleSheet.create({
   whyText: { ...typography.body, color: colors.text },
   postActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: spacing.xs,
     marginTop: spacing.xs,
   },
   actionPill: {
     minHeight: 36,
-    minWidth: 40,
+    minWidth: 36,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
+    gap: 4,
     paddingHorizontal: spacing.sm,
     borderRadius: radius.pill,
   },
@@ -3008,6 +3084,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     backgroundColor: colors.primarySoft,
   },
+  whyButtonEnd: { marginLeft: 'auto' },
   whyButtonText: { fontFamily: fonts.nunitoBold, fontSize: 14, color: colors.primary },
 
   commentRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },

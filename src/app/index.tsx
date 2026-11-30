@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { Redirect, router } from 'expo-router';
 import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Button, Icon, type IconName } from '@/components/ui';
+import { Button, Icon, LoveDislikeIcon, type IconName } from '@/components/ui';
 import { colors, fonts, layout, radius, spacing, typography } from '@/constants/theme';
 import { useResponsive } from '@/hooks/use-responsive';
 import { useAuth } from '@/context/AuthContext';
@@ -82,7 +82,11 @@ export default function Landing() {
                     { backgroundColor: feature.soft },
                   ]}
                 >
-                  <Icon name={feature.icon} size={22} color={feature.tint} />
+                  {feature.icon === 'heart' ? (
+                    <LoveDislikeIcon size={r.compact ? 15 : 18} />
+                  ) : (
+                    <Icon name={feature.icon} size={22} color={feature.tint} />
+                  )}
                 </View>
                 <Text style={styles.featureText}>{feature.text}</Text>
               </View>
@@ -98,6 +102,7 @@ export default function Landing() {
               label="See Trending Moods"
               variant="soft"
               icon="tag"
+              extraIcon="trending"
               onPress={() => router.push('/threads-list')}
             />
           </View>
@@ -116,7 +121,7 @@ const styles = StyleSheet.create({
   heroSplit: { flex: 1, paddingTop: 0 },
   logoSmall: { width: 160, height: 56 },
   titleSmall: { fontSize: 24, lineHeight: 30 },
-  featureIconSmall: { width: 38, height: 38, borderRadius: 12 },
+  featureIconSmall: { width: 54, height: 38, borderRadius: 12 },
   hero: { alignItems: 'center', paddingTop: spacing.xl, gap: spacing.sm },
   glow: {
     position: 'absolute',
@@ -143,7 +148,7 @@ const styles = StyleSheet.create({
   },
   feature: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.md },
   featureIcon: {
-    width: 46,
+    width: 66,
     height: 46,
     borderRadius: 16,
     alignItems: 'center',

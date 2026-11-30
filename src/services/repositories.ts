@@ -12,6 +12,7 @@ import type {
   User,
 } from '@/types/moodflik';
 import { ApiError, request, uploadFile, type PickedFile } from './api';
+import { setFollowerIds, setSentRequests } from './followState';
 import {
   mapComment,
   mapMessage,
@@ -323,6 +324,24 @@ async function followLists(userId: string): Promise<FollowLists> {
   };
 }
 
+/** The editable parts of an account, sent together on every profile update. */
+const profileFields = [
+  'username',
+  'email',
+  'first_name',
+  'last_name',
+  'date_of_birth',
+  'gender',
+  'city',
+  'country',
+  'bio',
+  'me',
+  'like',
+  'dislike',
+  'photo_url',
+  'cover_photo_url',
+] as const;
+
 export const profileService = {
   followLists,
 
@@ -345,10 +364,39 @@ export const profileService = {
     return { items: data.map((raw) => mapUser(raw as never)), nextCursor: null };
   },
 
+  /** Reloads who the user has an unanswered follow request out to (so "Requested" is accurate). */
+  async refreshSentRequests(meId?: string): Promise<void> {
+    if (meId) {
+      followLists(meId)
+        .then((lists) => setFollowerIds(lists.followers.map((user) => user.id)))
+        .catch((reason: unknown) => console.error('Unable to load followers', reason));
+    }
+    try {
+      const sent = await request<{ receiver?: { uuid?: string } }[]>('/list_sent_follow_request/');
+      setSentRequests(sent.flatMap((item) => (item.receiver?.uuid ? [item.receiver.uuid] : [])));
+    } catch (reason: unknown) {
+      console.error('Unable to load sent follow requests', reason);
+    }
+  },
+
+  /** Finds a person's id from their @handle (some notifications only name the sender). */
+  async idByUsername(username: string): Promise<string | undefined> {
+    const page = await profileService.listUsers(username);
+    return page.items.find((user) => user.username.toLowerCase() === username.toLowerCase())?.id;
+  },
+
   /** Counts for the header badges: [notifications, direct messages]. */
   async counts(userId: string): Promise<{ notifications: number; messages: number }> {
-    const lists = await followLists(userId);
-    return { notifications: lists.count, messages: lists.dmCount };
+    const [lists, notifications] = await Promise.all([
+      followLists(userId),
+      // The server's own counter goes up again whenever a notification is marked read, so the badge
+      // is the number of unread notifications instead.
+      request<Json[]>('/all_notifications/'),
+    ]);
+    return {
+      notifications: notifications.filter((item) => !item.seen).length,
+      messages: lists.dmCount,
+    };
   },
 
   async updateProfile(
@@ -375,6 +423,16 @@ export const profileService = {
     if (fields.dislikes !== undefined) body.dislike = fields.dislikes;
     if (fields.photoUrl !== undefined) body.photo_url = fields.photoUrl;
     if (fields.coverUrl !== undefined) body.cover_photo_url = fields.coverUrl;
+    // The live server's update reads several fields from the body (the website always sends the whole
+    // profile), so a photo-only update fails with errors like "'email'" or "'username'". Send the
+    // account's current values for everything that was not changed.
+    const current = await request<Json>(`/user/${userId}/`, {
+      fallbackError: 'We could not save your profile.',
+    });
+    for (const key of profileFields) {
+      const value = current[key];
+      if (body[key] === undefined && value !== undefined && value !== null) body[key] = value;
+    }
     const raw = await request<Json>(`/user/${userId}/`, {
       method: 'PATCH',
       body,
@@ -403,7 +461,21 @@ export const profileService = {
     return result.status ?? 'pending';
   },
 
+  /** Stops following, or withdraws a request that has not been answered yet. */
   async unfollow(userId: string): Promise<void> {
+    // A pending request is a request, not a follow, so it is cancelled through its own route.
+    const sent = await request<{ uuid: string; receiver?: { uuid?: string } }[]>(
+      '/list_sent_follow_request/',
+    ).catch(() => []);
+    const pending = sent.find((item) => item.receiver?.uuid === userId);
+    if (pending) {
+      await request('/cancel_follow_request/', {
+        method: 'POST',
+        body: { request_id: pending.uuid },
+        fallbackError: 'We could not cancel the follow request.',
+      });
+      return;
+    }
     await request(`/remove_follow/${userId}`, { method: 'DELETE', query: { type: 'following' } });
   },
 
@@ -449,6 +521,8 @@ export const profileService = {
 /* Comments & "Ask why" threads                                        */
 /* ------------------------------------------------------------------ */
 
+const recentComments = new Map<string, { at: number; result: Promise<Comment> }>();
+
 export const commentsService = {
   async list(postId: string): Promise<Comment[]> {
     const data = await request<Json[]>(`/get_post_comments/${postId}`);
@@ -456,14 +530,25 @@ export const commentsService = {
   },
 
   async create(postId: string, comment: string): Promise<Comment> {
-    const result = await request<{ comment?: Json; message?: string }>('/comment/', {
-      method: 'POST',
-      body: { post: postId, comment: comment.trim() },
-      fallbackError: 'We could not post your comment.',
-    });
-    if (!result.comment)
-      throw new ApiError(result.message ?? 'We could not post your comment.', 200);
-    return mapComment(result.comment as never);
+    // A double tap or a retry must not post the same comment twice: an identical comment sent a
+    // moment ago (or still in flight) is reused instead of being sent again.
+    const text = comment.trim();
+    const key = `${postId}|${text}`;
+    const earlier = recentComments.get(key);
+    if (earlier && Date.now() - earlier.at < 30_000) return earlier.result;
+    const result = (async () => {
+      const response = await request<{ comment?: Json; message?: string }>('/comment/', {
+        method: 'POST',
+        body: { post: postId, comment: text },
+        fallbackError: 'We could not post your comment.',
+      });
+      if (!response.comment)
+        throw new ApiError(response.message ?? 'We could not post your comment.', 200);
+      return mapComment(response.comment as never);
+    })();
+    recentComments.set(key, { at: Date.now(), result });
+    result.catch(() => recentComments.delete(key));
+    return result;
   },
 };
 
@@ -497,7 +582,7 @@ export const askWhyService = {
   async answer(threadId: string, text: string): Promise<Comment> {
     const result = await request<{ data: Json }>(`/threads/${threadId}/comments/`, {
       method: 'POST',
-      body: { comment: text.trim() },
+      body: { thread: threadId, comment: text.trim() },
     });
     return mapComment({ ...result.data, post: result.data.thread } as never);
   },
@@ -528,11 +613,44 @@ export const threadService = {
 export const notificationService = {
   async list(): Promise<Notification[]> {
     const data = await request<Json[]>('/all_notifications/');
-    return data.map((raw) => mapNotification(raw as never));
+    // Shows in the Metro log only; helps when a server sends notifications in an unexpected shape.
+    if (__DEV__ && data[0]) console.log('[notifications] sample', JSON.stringify(data[0]));
+    const items = data.map((raw) => mapNotification(raw as never));
+    if (!items.some((item) => item.kind === 'follow-request')) return items;
+    // Only requests still waiting for an answer get Accept / Decline; the list does not carry the
+    // request's id, so match it up with the pending requests.
+    const pending = await request<
+      { uuid: string; sender?: { uuid?: string; username?: string } }[]
+    >('/list_received_follow_request/').catch(() => []);
+    return items.map((item) => {
+      if (item.kind !== 'follow-request') return item;
+      const match = pending.find(
+        (entry) =>
+          (!!item.actor?.id && entry.sender?.uuid === item.actor.id) ||
+          (!!item.actor?.username && entry.sender?.username === item.actor.username),
+      );
+      if (!match) return { ...item, kind: 'follow' as const };
+      return {
+        ...item,
+        requestId: match.uuid,
+        actor: item.actor
+          ? { ...item.actor, id: item.actor.id || match.sender?.uuid || '' }
+          : item.actor,
+      };
+    });
   },
 
   async markSeen(id: string): Promise<void> {
     await request(`/notification_detail/${id}/`);
+  },
+
+  /** The post a notification is about, looked up on the server (also marks it seen). */
+  async postIdOf(id: string): Promise<string | undefined> {
+    const detail = await request<Record<string, unknown>>(`/notification_detail/${id}/`);
+    const post = detail.post ?? detail.post_id;
+    if (typeof post === 'string') return post;
+    const nested = post as { uuid?: string } | undefined;
+    return nested?.uuid;
   },
 
   async markAllSeen(): Promise<void> {
@@ -583,8 +701,14 @@ export const chatService = {
   },
 
   async listRequests(): Promise<MessageRequest[]> {
-    const data = await request<Json[]>('/chat/handle_dm_requests/');
-    return data.map((raw) => mapMessageRequest(raw as never));
+    try {
+      const data = await request<Json[]>('/chat/handle_dm_requests/');
+      return Array.isArray(data) ? data.map((raw) => mapMessageRequest(raw as never)) : [];
+    } catch (reason: unknown) {
+      // "You have no dm requests" is how the server says the list is empty, not a failure.
+      if (reason instanceof ApiError && /no dm requests/i.test(reason.message)) return [];
+      throw reason;
+    }
   },
 
   async respondToRequest(roomId: string, accept: boolean): Promise<void> {
@@ -678,7 +802,33 @@ export const settingsService = {
     });
   },
 
-  async invite(email: string): Promise<void> {
+  /** True when an account with this email already exists (so it cannot be invited). */
+  async emailIsMember(email: string, ownEmail?: string): Promise<boolean> {
+    const wanted = email.trim().toLowerCase();
+    // The people search leaves the signed-in user out, so check their own address directly.
+    if (ownEmail && ownEmail.trim().toLowerCase() === wanted) return true;
+    try {
+      const matches = await request<{ email?: string }[]>('/unblock_users/', {
+        query: { search: wanted },
+      });
+      if (__DEV__)
+        console.log(
+          '[invite] lookup',
+          wanted,
+          matches.length,
+          matches[0] ? Object.keys(matches[0]) : [],
+        );
+      return matches.some((user) => user.email?.trim().toLowerCase() === wanted);
+    } catch (reason: unknown) {
+      // If the lookup is unavailable, let the server decide.
+      console.error('Unable to check the invited email', reason);
+      return false;
+    }
+  },
+
+  async invite(email: string, ownEmail?: string): Promise<void> {
+    if (await settingsService.emailIsMember(email, ownEmail))
+      throw new ApiError('This email account already exists on Moodflik', 409);
     await request('/invite_user/', {
       method: 'POST',
       body: { email: email.trim() },

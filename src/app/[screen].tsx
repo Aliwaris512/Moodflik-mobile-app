@@ -62,6 +62,7 @@ import {
   ThreadItem,
   UserListItem,
   commonStyles,
+  isDislikeMood,
   type IconName,
   type MoodSide,
 } from '@/components/ui';
@@ -81,6 +82,8 @@ import {
   type PrivacySettings,
   type Side,
 } from '@/services/repositories';
+import { useFollowLabel, useFollowState } from '@/services/followState';
+import { clearPendingPhoto, markPendingPhoto } from '@/services/photoPicker';
 import type { PickedFile } from '@/services/api';
 import { mapMessage } from '@/services/mappers';
 import { openSocket, type Socket } from '@/services/realtime';
@@ -312,13 +315,16 @@ async function pickPhoto(aspect: [number, number], purpose: string) {
     Alert.alert('Permission required', `Allow photo access to change your ${purpose}.`);
     return null;
   }
+  await markPendingPhoto(purpose === 'cover photo' ? 'cover photo' : 'profile photo');
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ['images'],
     allowsEditing: true,
     aspect,
     quality: 0.8,
   });
-  if (result.canceled) return null;
+  // The app is still alive, so the result is in hand and nothing needs recovering.
+  await clearPendingPhoto();
+  if (result.canceled || !result.assets?.[0]) return null;
   const asset = result.assets[0];
   return { uri: asset.uri, fileName: asset.fileName, mimeType: asset.mimeType };
 }
@@ -383,7 +389,7 @@ function Login() {
   };
   return (
     <Screen style={styles.authScreen}>
-      <AuthHero title="Sign In" subtitle="Welcome back! See what everyone is feeling today." />
+      <AuthHero title="Sign In" subtitle="Welcome back! See how everyone is feeling today." />
       <Card style={styles.authCard}>
         <Input
           value={email}
@@ -842,16 +848,13 @@ function AuthForm({ mode }: { mode: AuthMode }) {
 /* Shared bits                                                         */
 /* ------------------------------------------------------------------ */
 
-type FollowState = 'none' | 'pending' | 'approved';
-
-const followStateOf = (user: User): FollowState =>
-  user.isFollowing ? 'approved' : user.followRequest === 'pending' ? 'pending' : 'none';
-
 /** A user row whose Follow button talks to the API (Follow → Requested → Following). */
 function PersonRow({ user, hideFollow = false }: { user: User; hideFollow?: boolean }) {
   const me = useMe();
-  const [state, setState] = useState<FollowState>(followStateOf(user));
+  const [state, setState] = useFollowState(user);
+  const followLabel = useFollowLabel(user);
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const isMe = user.id === me.id;
   const toggle = async () => {
     if (busy) return;
@@ -870,21 +873,36 @@ function PersonRow({ user, hideFollow = false }: { user: User; hideFollow?: bool
     }
   };
   return (
-    <UserListItem
-      user={user}
-      actionLabel={
-        isMe || hideFollow
-          ? undefined
-          : state === 'approved'
-            ? 'Following'
-            : state === 'pending'
-              ? 'Requested'
-              : 'Follow'
-      }
-      actionVariant={state === 'none' ? 'primary' : 'soft'}
-      onAction={() => void toggle()}
-      onPress={() => router.push(isMe ? '/profile' : `/user-profile?userId=${user.id}`)}
-    />
+    <>
+      <UserListItem
+        user={user}
+        actionLabel={
+          isMe || hideFollow
+            ? undefined
+            : state === 'approved'
+              ? 'Following'
+              : state === 'pending'
+                ? 'Requested'
+                : followLabel
+        }
+        actionVariant={state === 'none' ? 'primary' : 'soft'}
+        onAction={() => (state === 'none' ? void toggle() : setConfirming(true))}
+        onPress={() => router.push(isMe ? '/profile' : `/user-profile?userId=${user.id}`)}
+      />
+      <ActionMenu
+        visible={confirming}
+        title={state === 'pending' ? 'Cancel follow request?' : `Unfollow @${user.username}?`}
+        actions={[
+          {
+            label: state === 'pending' ? 'Cancel request' : 'Unfollow',
+            tone: 'danger',
+            onPress: () => void toggle(),
+          },
+          { label: 'Keep', onPress: () => undefined },
+        ]}
+        onClose={() => setConfirming(false)}
+      />
+    </>
   );
 }
 
@@ -914,12 +932,12 @@ function TrendingChips() {
   if (!moods.length) return null;
   return (
     <View style={styles.chipRow}>
-      {moods.map((mood, index) => (
+      {moods.map((mood) => (
         <Chip
           key={mood}
           label={mood}
           icon="tag"
-          tone={index % 3 === 1 ? 'danger' : index % 3 === 2 ? 'success' : 'primary'}
+          tone={isDislikeMood(mood) ? 'danger' : 'success'}
           onPress={() => router.push('/threads-list')}
         />
       ))}
@@ -1010,7 +1028,9 @@ function ComposerPrompt() {
       style={({ pressed }) => [styles.prompt, pressed && { opacity: 0.85 }]}
     >
       <Avatar user={me} size={40} />
-      <Text style={styles.promptText}>What’s got you smiling 😊 or getting on your nerves 😠 today?</Text>
+      <Text style={styles.promptText}>
+        What’s got you smiling 😊 or getting on your nerves 😠 today?
+      </Text>
       <View style={styles.promptIcon}>
         <Icon name="add" size={20} color={colors.white} />
       </View>
@@ -1314,7 +1334,9 @@ function Profile({ userId }: { userId?: string }) {
   const [authored, setAuthored] = useState<Post[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [error, setError] = useState('');
-  const [follow, setFollow] = useState<FollowState>('none');
+  const [follow, setFollow] = useFollowState(user);
+  const [confirmFollow, setConfirmFollow] = useState(false);
+  const followLabel = useFollowLabel(user);
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<'none' | 'mute' | 'block'>('none');
@@ -1326,9 +1348,9 @@ function Profile({ userId }: { userId?: string }) {
       const [profile, posts] = await Promise.all([
         profileService.getUser(targetId),
         feedService.byUser(targetId),
-      ]);
+        profileService.refreshSentRequests(me.id),
+      ]).then(([loaded, byUser]) => [loaded, byUser] as const);
       setUser(profile);
-      setFollow(followStateOf(profile));
       setAuthored(posts);
       setState('ready');
     } catch (reason: unknown) {
@@ -1336,7 +1358,7 @@ function Profile({ userId }: { userId?: string }) {
       setError(messageOf(reason, 'This profile is unavailable.'));
       setState('error');
     }
-  }, [targetId]);
+  }, [targetId, me.id]);
   useEffect(() => {
     const timer = setTimeout(() => void load(), 0);
     return () => clearTimeout(timer);
@@ -1471,13 +1493,15 @@ function Profile({ userId }: { userId?: string }) {
                               ? 'Following'
                               : follow === 'pending'
                                 ? 'Requested'
-                                : 'Follow'
+                                : followLabel
                           }
                           variant={follow === 'none' ? 'primary' : 'soft'}
                           icon={follow === 'none' ? 'personAdd' : 'check'}
                           size="sm"
                           loading={busy}
-                          onPress={() => void toggleFollow()}
+                          onPress={() =>
+                            follow === 'none' ? void toggleFollow() : setConfirmFollow(true)
+                          }
                           style={{ flex: 1 }}
                         />
                         <Button
@@ -1509,7 +1533,7 @@ function Profile({ userId }: { userId?: string }) {
               </Card>
 
               <Card>
-                <SectionTitle title="About" />
+                <SectionTitle title="Bio" />
                 <AboutRow
                   icon="location"
                   label="From"
@@ -1589,6 +1613,19 @@ function Profile({ userId }: { userId?: string }) {
           { label: 'Block', tone: 'danger', onPress: () => setDialog('block') },
         ]}
       />
+      <ActionMenu
+        visible={confirmFollow}
+        title={follow === 'pending' ? 'Cancel follow request?' : `Unfollow @${user.username}?`}
+        actions={[
+          {
+            label: follow === 'pending' ? 'Cancel request' : 'Unfollow',
+            tone: 'danger',
+            onPress: () => void toggleFollow(),
+          },
+          { label: 'Keep', onPress: () => undefined },
+        ]}
+        onClose={() => setConfirmFollow(false)}
+      />
       <MuteDialog
         visible={dialog === 'mute'}
         username={user.username}
@@ -1612,7 +1649,9 @@ function Profile({ userId }: { userId?: string }) {
           void profileService
             .block(user.id)
             .then(() => router.back())
-            .catch((reason: unknown) => Alert.alert('Block', messageOf(reason, 'Unable to block.')));
+            .catch((reason: unknown) =>
+              Alert.alert('Block', messageOf(reason, 'Unable to block.')),
+            );
         }}
       />
     </Shell>
@@ -1882,6 +1921,20 @@ function CreatePost({ edit = false }) {
 /* Comments                                                            */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Older repeats of the same comment (same person, same words, same time) are stored on the server;
+ * show each one once.
+ */
+function withoutRepeats(comments: Comment[]): Comment[] {
+  const seen = new Set<string>();
+  return comments.filter((item) => {
+    const key = `${item.author.id}|${item.createdAt}|${item.body}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function Comments() {
   const { postId } = useLocalSearchParams<{ postId?: string }>();
   const [post, setPost] = useState<Post | null>(null);
@@ -1899,8 +1952,10 @@ function Comments() {
         commentsService.list(postId),
       ]);
       setPost(loaded);
-      setItems(comments);
+      setItems(withoutRepeats(comments));
       setState('ready');
+      // The post's own counter also includes the repeats the server has stored.
+      setPost({ ...loaded, comments: withoutRepeats(comments).length });
     } catch (reason: unknown) {
       console.error('Unable to load comments', reason);
       setError(messageOf(reason, 'We could not load this post.'));
@@ -1931,8 +1986,9 @@ function Comments() {
     } finally {
       const fresh = await commentsService.list(postId).catch(() => null);
       if (fresh) {
-        setItems(fresh);
-        setPost((current) => (current ? { ...current, comments: fresh.length } : current));
+        const unique = withoutRepeats(fresh);
+        setItems(unique);
+        setPost((current) => (current ? { ...current, comments: unique.length } : current));
       }
       sendLock.current = false;
       setSending(false);
@@ -1970,6 +2026,7 @@ function Comments() {
             onChangeText={setComment}
             onSend={() => void send()}
             placeholder="Write a comment…"
+            sending={sending}
           />
         )}
       </Keyboard>
@@ -2111,8 +2168,6 @@ function Notifications() {
     try {
       setState('loading');
       setItems(await notificationService.list());
-      // Opening the list resets the unread badge on the server.
-      auth.setCounts({ notifications: 0 });
       setState('ready');
     } catch (reason: unknown) {
       console.error('Unable to load notifications', reason);
@@ -2129,21 +2184,44 @@ function Notifications() {
   const fresh = items.filter((item) => !item.read);
   const earlier = items.filter((item) => item.read);
 
+  const openProfileOf = async (item: Notification) => {
+    try {
+      const id =
+        item.actor?.id ||
+        (item.actor?.username ? await profileService.idByUsername(item.actor.username) : undefined);
+      if (id) router.push(`/user-profile?userId=${id}`);
+    } catch (reason: unknown) {
+      console.error('Unable to open the sender', reason);
+    }
+  };
   const open = (item: Notification) => {
     if (!item.read) {
       setItems((current) =>
         current.map((entry) => (entry.id === item.id ? { ...entry, read: true } : entry)),
       );
+      auth.setCounts({ notifications: Math.max(0, auth.counts.notifications - 1) });
       notificationService
         .markSeen(item.id)
-        .catch((reason: unknown) => console.error('Unable to mark notification seen', reason));
+        .catch((reason: unknown) => console.error('Unable to mark notification seen', reason))
+        .finally(() => void auth.refreshCounts());
     }
-    if (item.kind === 'follow' || item.kind === 'follow-request')
-      return item.actor && router.push(`/user-profile?userId=${item.actor.id}`);
+    if (item.kind === 'follow' || item.kind === 'follow-request') return void openProfileOf(item);
     if (item.kind === 'message')
       return router.push(item.roomId ? `/chat?conversationId=${item.roomId}` : '/direct-message');
     if (item.kind === 'message-request') return router.push('/direct-message');
-    if (item.postId) router.push(`/comments?postId=${item.postId}`);
+    if (item.postId) return router.push(`/comments?postId=${item.postId}`);
+    // The list did not say which post this is about: ask the server, then open it.
+    void notificationService
+      .postIdOf(item.id)
+      .then((postId) => {
+        if (postId) router.push(`/comments?postId=${postId}`);
+        // Nothing to open for this one, so at least take the person to who it came from.
+        else void openProfileOf(item);
+      })
+      .catch((reason: unknown) => {
+        console.error('Unable to open notification', reason);
+        void openProfileOf(item);
+      });
   };
   const respond = async (item: Notification, accept: boolean) => {
     if (!item.requestId) return;
@@ -2157,9 +2235,11 @@ function Notifications() {
   };
   const markAll = () => {
     setItems((current) => current.map((entry) => ({ ...entry, read: true })));
+    auth.setCounts({ notifications: 0 });
     notificationService
       .markAllSeen()
-      .catch((reason: unknown) => console.error('Unable to mark all seen', reason));
+      .catch((reason: unknown) => console.error('Unable to mark all seen', reason))
+      .finally(() => void auth.refreshCounts());
   };
   const group = (title: string, list: Notification[]) =>
     list.length > 0 && (
@@ -2684,7 +2764,24 @@ function Contact() {
   );
 }
 
+const INVITE_MESSAGE = [
+  "Hey, quick one — I just joined Moodflik and you have to check it out. It's a unique and exciting social app that lets us share exactly how we feel — instantly — with colour-coded vibes:",
+  '',
+  '💚 Green for positive moods, good news, and hype moments.',
+  '❤️ Red for real talk, raw rants, and unfiltered feelings.',
+  '',
+  "No more endless posts you can't even decode — just quick, meaningful mood-sharing that actually connects us. It's fun, it's honest, and everyone's already jumping on.",
+  '',
+  "✨ Don't be the last one finding out — download Moodflik now: https://www.moodflik.com/invite/",
+  '',
+  "See you on the inside — let's vibe for real! 🔥🌍",
+  '',
+  'Google Play: https://play.google.com/store/apps/details?id=com.moodflik',
+  'App Store: https://apps.apple.com/us/app/moodflik/id6466197497',
+].join('\n');
+
 function Invite() {
+  const auth = useAuth();
   const [email, setEmail] = useState('');
   const [error, setError] = useState('');
   const [done, setDone] = useState('');
@@ -2696,24 +2793,24 @@ function Invite() {
       setLoading(true);
       setError('');
       setDone('');
-      await settingsService.invite(email);
+      await settingsService.invite(email, auth.session?.email);
       setDone(`Invitation sent to ${email.trim()}.`);
       setEmail('');
     } catch (reason: unknown) {
-      setError(messageOf(reason, 'We could not send the invitation.'));
+      const message = messageOf(reason, 'We could not send the invitation.');
+      // Older servers say "already a member"; always show the client's wording.
+      setError(
+        /already (a member|exists)/i.test(message)
+          ? 'This email account already exists on Moodflik'
+          : message,
+      );
     } finally {
       setLoading(false);
     }
   };
   const shareInvite = async () => {
     try {
-      await Share.share({
-        message:
-          'Come share your moods with me on Moodflik — what you love, what you can’t stand, and why.' +
-          '\n\nWebsite: https://www.moodflik.com/' +
-          '\nGoogle Play: https://play.google.com/store/apps/details?id=com.moodflik' +
-          '\nApp Store: https://apps.apple.com/us/app/moodflik/id6466197497',
-      });
+      await Share.share({ message: INVITE_MESSAGE });
     } catch (reason: unknown) {
       setError(messageOf(reason, 'We could not open sharing.'));
     }
