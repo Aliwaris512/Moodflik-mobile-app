@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 140" width="1200" height="140" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#22C55E"/>
+      <stop offset="0.5" stop-color="#6D0AC7"/>
+      <stop offset="1" stop-color="#EF4444"/>
+    </linearGradient>
+    <style>
+      .w1 { animation: slide 9s linear infinite; }
+      .w2 { animation: slide 6s linear infinite reverse; }
+      .t  { font: 800 20px 'Nunito', 'Segoe UI', Arial, sans-serif; fill: #FFFFFF; animation: glow 3s ease-in-out infinite; }
+      @keyframes slide { from { transform: translateX(0); } to { transform: translateX(-600px); } }
+      @keyframes glow  { 0%,100% { opacity: .75; } 50% { opacity: 1; } }
+    </style>
+  </defs>
+  <g class="w1" opacity="0.45">
+    <path d="M0 60 Q150 20 300 60 T600 60 T900 60 T1200 60 T1500 60 T1800 60 V140 H0 Z" fill="url(#f)"/>
+  </g>
+  <g class="w2">
+    <path d="M0 80 Q150 120 300 80 T600 80 T900 80 T1200 80 T1500 80 T1800 80 V140 H0 Z" fill="#6D0AC7"/>
+  </g>
+  <text class="t" x="600" y="122" text-anchor="middle">Made with Expo · Feel it, flik it</text>
+</svg>
