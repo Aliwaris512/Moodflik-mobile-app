@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import type { AuthSession, AuthState, User } from '@/types/moodflik';
 import { setAuthToken, setUnauthorizedHandler } from '@/services/api';
+import { recoverPendingPhoto } from '@/services/photoPicker';
 import {
   authService,
   profileService,
@@ -108,15 +109,35 @@ export function AuthProvider({ children }: PropsWithChildren) {
       });
   }, [activate]);
 
+  // Only the newest answer may update the badges: a slow, older response (or one that was in flight
+  // while the user read a notification) would otherwise bring back a count that is already stale.
+  const countsTicket = useRef(0);
   const refreshCounts = useCallback(async () => {
     const current = sessionRef.current;
     if (!current) return;
+    const ticket = ++countsTicket.current;
     try {
-      setCountsState(await profileService.counts(current.userId));
+      void profileService.refreshSentRequests(current.userId);
+      const fresh = await profileService.counts(current.userId);
+      if (ticket === countsTicket.current) setCountsState(fresh);
     } catch (reason: unknown) {
       console.error('Unable to refresh badge counts', reason);
     }
   }, []);
+
+  // Finish a profile/cover photo upload that Android interrupted by restarting the app mid-crop.
+  const recovered = useRef(false);
+  useEffect(() => {
+    if (status !== 'signedIn' || !session || recovered.current) return;
+    recovered.current = true;
+    void recoverPendingPhoto(session.userId).then((purpose) => {
+      if (purpose)
+        void profileService
+          .getUser(session.userId)
+          .then(setUser)
+          .catch(() => undefined);
+    });
+  }, [status, session]);
 
   // Keep header badges fresh: poll, and refresh immediately when the server pushes a notification.
   useEffect(() => {
@@ -144,7 +165,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
       counts,
       error,
       clearError: () => setError(null),
-      setCounts: (next) => setCountsState((current) => ({ ...current, ...next })),
+      setCounts: (next) => {
+        countsTicket.current += 1;
+        setCountsState((current) => ({ ...current, ...next }));
+      },
       refreshCounts,
       refreshUser: async () => {
         const current = sessionRef.current;

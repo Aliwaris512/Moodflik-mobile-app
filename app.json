@@ -4,23 +4,43 @@
     "slug": "moodflik-expo",
     "version": "1.0.0",
     "orientation": "default",
-    "icon": "./assets/moodflik/app-icon.png",
+    "icon": "./assets/moodflik/icon.png",
     "scheme": "moodflikexpo",
     "userInterfaceStyle": "light",
     "ios": {
       "icon": "./assets/expo.icon",
       "supportsTablet": true,
-      "bundleIdentifier": "com.moodflik.app"
+      "bundleIdentifier": "com.moodflik.app",
+      "associatedDomains": ["applinks:www.moodflik.com", "applinks:moodflik.com"]
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#6D0AC7",
-        "foregroundImage": "./assets/moodflik/app-icon.png",
-        "monochromeImage": "./assets/moodflik/app-icon.png"
+        "backgroundColor": "#6B0AC4",
+        "foregroundImage": "./assets/moodflik/icon-foreground.png",
+        "monochromeImage": "./assets/moodflik/icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.moodflik.app",
-      "versionCode": 1
+      "versionCode": 1,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "www.moodflik.com",
+              "pathPrefix": "/post"
+            },
+            {
+              "scheme": "https",
+              "host": "moodflik.com",
+              "pathPrefix": "/post"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "output": "server",
@@ -31,7 +51,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#6D0AC7",
+          "backgroundColor": "#6B0AC4",
           "image": "./assets/moodflik/splash.png",
           "imageWidth": 180
         }
@@ -51,7 +71,8 @@
           "color": "#1BDAB5"
         }
       ],
-      "expo-video"
+      "expo-video",
+      "@react-native-community/datetimepicker"
     ],
     "experiments": {
       "typedRoutes": true,

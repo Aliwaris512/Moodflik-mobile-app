@@ -47,6 +47,8 @@ export type Post = {
   content: string;
   why?: string;
   createdAt: string;
+  /** True when the post was changed after it was first published. */
+  edited?: boolean;
   likes: number;
   dislikes: number;
   comments: number;

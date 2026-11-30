@@ -39,12 +39,15 @@ type RawPost = {
   last_name?: string;
   photo_url?: string | null;
   created_at: string;
+  edited?: boolean;
   posted_time?: string;
   content?: string | null;
   post_type: string;
   mood_type?: string;
   why_content?: string | null;
   media_url?: string | null;
+  is_following?: boolean;
+  follow_request_status?: FollowStatus;
   like_count: number;
   dislike_count: number;
   comments_count: number;
@@ -132,7 +135,12 @@ export function localizeMedia(url: string | null | undefined): string | undefine
 const fullName = (first?: string, last?: string, fallback = '') =>
   `${first ?? ''} ${last ?? ''}`.trim() || fallback;
 
-export function mapUser(raw: RawUser, counts?: { followers: number; following: number }): User {
+export function mapUser(
+  source: RawUser | null | undefined,
+  counts?: { followers: number; following: number },
+): User {
+  // Older servers leave some user objects out; show a blank person instead of crashing.
+  const raw: RawUser = source ?? { uuid: '' };
   const username = raw.username ?? '';
   return {
     id: raw.uuid,
@@ -169,6 +177,8 @@ export function mapPost(raw: RawPost, currentUserId?: string | null): Post {
     photoUrl: localizeMedia(raw.photo_url),
     followers: 0,
     following: 0,
+    isFollowing: raw.is_following,
+    followRequest: raw.follow_request_status ?? null,
   };
   return {
     id: raw.uuid,
@@ -182,6 +192,7 @@ export function mapPost(raw: RawPost, currentUserId?: string | null): Post {
     content: raw.content ?? '',
     why: raw.why_content || undefined,
     createdAt: raw.posted_time || timeAgo(raw.created_at),
+    edited: !!raw.edited,
     likes: raw.like_count,
     dislikes: raw.dislike_count,
     comments: raw.comments_count,
@@ -240,21 +251,47 @@ export function mapThread(raw: Record<string, unknown>): AskThread {
 
 type RawNotification = {
   uuid: string;
-  notification_type: string;
+  notification_type?: string;
   message: string;
   seen: boolean;
   datetime: string;
-  from_user: RawUser & { uuid: string };
+  from_user: (RawUser & { uuid: string }) | null;
+  sender_image?: string | null;
   post_id: string | null;
   post_content: string | null;
   comment_text: string | null;
   chat_room: { chat_room: string } | null;
-  follow_request: { request_id: string; status: string; incoming: boolean } | null;
+  follow_request: {
+    request_id?: string;
+    user_id?: string;
+    status?: string;
+    incoming?: boolean;
+  } | null;
+  follow?: { user_id?: string } | null;
 };
 
+/**
+ * Some servers send only the sentence ("bob commented on your post.") and no type, so work out what
+ * a notification is about from the words.
+ */
+function kindFromMessage(message: string | undefined): NotificationKind {
+  const text = (message ?? '').toLowerCase();
+  if (/follow request/.test(text)) return 'follow-request';
+  if (/(started|now) following/.test(text)) return 'follow';
+  if (/commented/.test(text)) return 'comment';
+  if (/favourite|favorite/.test(text)) return 'favourite';
+  if (/dm request|message request/.test(text)) return 'message-request';
+  if (/sent you a message|messaged you/.test(text)) return 'message';
+  if (/mention/.test(text)) return 'mention';
+  if (/thread|question|asked/.test(text)) return 'thread';
+  if (/uploaded|posted/.test(text)) return 'post';
+  return 'reaction';
+}
+
 export function notificationKind(
-  raw: Pick<RawNotification, 'notification_type' | 'follow_request'>,
-) {
+  raw: Pick<RawNotification, 'notification_type' | 'follow_request'> &
+    Partial<Pick<RawNotification, 'message'>>,
+): NotificationKind {
   switch (raw.notification_type) {
     case 'reaction':
       return 'reaction';
@@ -282,28 +319,73 @@ export function notificationKind(
     case 'posted':
       return 'post';
     default:
-      return 'reaction';
+      return kindFromMessage(raw.message);
   }
 }
 
-export function mapNotification(raw: RawNotification): Notification {
-  const actor = mapUser(raw.from_user);
-  const kind: NotificationKind = notificationKind(raw);
+/** The first string id found at any of these places on a notification, whatever its shape. */
+function firstId(raw: Record<string, unknown>, paths: string[]): string | undefined {
+  for (const path of paths) {
+    let value: unknown = raw;
+    for (const key of path.split('.')) {
+      value =
+        value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
+    }
+    if (typeof value === 'string' && value) return value;
+  }
+  return undefined;
+}
+
+/** The person a notification is from: servers name this object differently (or only send its id). */
+function notificationSender(raw: Record<string, unknown>): RawUser | null {
+  for (const key of ['from_user', 'notification_from', 'sender', 'user', 'from']) {
+    const value = raw[key];
+    if (value && typeof value === 'object') return value as RawUser;
+    if (typeof value === 'string' && value) return { uuid: value };
+  }
+  return null;
+}
+
+export function mapNotification(input: RawNotification): Notification {
+  const raw = input as unknown as Record<string, unknown>;
+  const sentence = input.message ?? '';
+  const mapped = mapUser(notificationSender(raw));
+  // Some servers leave the sender out or send it half empty; the sentence starts with the handle
+  // ("bob reacted to your post.") and `sender_image` carries the photo, so fill in from those.
+  const handle = sentence.split(' ')[0] ?? '';
+  const actor: User = {
+    ...mapped,
+    id: mapped.id || input.follow_request?.user_id || input.follow?.user_id || '',
+    username: mapped.username || handle,
+    displayName: mapped.displayName || mapped.username || handle || 'Moodflik member',
+    photoUrl: mapped.photoUrl ?? localizeMedia(input.sender_image),
+  };
+  const kind: NotificationKind = notificationKind(input);
   // The API sends whole sentences ("bob reacted to your post."); the UI shows the @handle separately.
-  const title = raw.message.startsWith(actor.username)
-    ? raw.message.slice(actor.username.length).trim()
-    : raw.message;
+  const title =
+    actor.username && sentence.startsWith(actor.username)
+      ? sentence.slice(actor.username.length).trim()
+      : sentence;
   return {
-    id: raw.uuid,
+    id: input.uuid,
     kind,
     actor,
-    postId: raw.post_id ?? undefined,
-    requestId: raw.follow_request?.request_id,
-    roomId: raw.chat_room?.chat_room,
+    postId: firstId(raw, [
+      'post_id',
+      'post',
+      'post.uuid',
+      'comment.post_id',
+      'comment.post',
+      'favourite.post_id',
+      'reaction.post_id',
+      'thread.post',
+    ]),
+    requestId: input.follow_request?.request_id,
+    roomId: input.chat_room?.chat_room,
     title,
-    body: raw.comment_text ?? raw.post_content ?? '',
-    time: timeAgo(raw.datetime),
-    read: raw.seen,
+    body: input.comment_text ?? input.post_content ?? '',
+    time: timeAgo((input.datetime ?? (raw.time as string | undefined)) as string),
+    read: !!input.seen,
   };
 }
 
@@ -328,8 +410,8 @@ type RawRoom = {
 };
 
 export function mapRoom(raw: RawRoom, meId: string): Conversation {
-  const other =
-    raw.participants.user.find((user) => user.uuid !== meId) ?? raw.participants.user[0];
+  const people = raw.participants?.user ?? [];
+  const other = people.find((user) => user.uuid !== meId) ?? people[0];
   const participant: User = other
     ? mapUser(other)
     : {

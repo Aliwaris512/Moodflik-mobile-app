@@ -76,8 +76,10 @@ export async function request<T = unknown>(path: string, options: RequestOptions
   // The Django dev server closes idle keep-alive connections; reusing one makes Android report a
   // network failure. Ask for a fresh connection, and retry safe requests once if one still drops.
   if (Platform.OS !== 'web') headers.Connection = 'close';
-  // Some mobile networks mishandle PATCH/PUT/DELETE; the backend accepts them tunnelled over POST.
-  const wireMethod = method === 'GET' || method === 'POST' ? method : 'POST';
+  // On a plain-HTTP dev server some mobile networks mishandle PATCH/PUT/DELETE, so those are
+  // tunnelled over POST. A production HTTPS server gets the real methods.
+  const tunnelMethods = API_BASE.startsWith('http:');
+  const wireMethod = !tunnelMethods || method === 'GET' || method === 'POST' ? method : 'POST';
   if (wireMethod !== method) headers['X-HTTP-Method-Override'] = method;
   const retryable = method !== 'POST';
   let response: Response | undefined;
@@ -161,7 +163,7 @@ export async function uploadFile(file: PickedFile | string, dir = 'img'): Promis
  * Multipart upload through XMLHttpRequest, which is the most dependable way to send files from
  * React Native. Reports the HTTP status or the network failure so problems are diagnosable.
  */
-function sendForm<T>(path: string, form: FormData): Promise<T> {
+function sendFormOnce<T>(path: string, form: FormData): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${API_BASE}${path}`);
@@ -182,7 +184,7 @@ function sendForm<T>(path: string, form: FormData): Promise<T> {
     xhr.onerror = () =>
       reject(
         new ApiError(
-          `Upload failed: could not reach ${API_BASE}. Check the backend is running and your phone is on the same Wi-Fi.`,
+          `Upload failed: could not reach ${API_BASE}. Check your connection and that the Moodflik server is online.`,
           0,
         ),
       );
@@ -192,4 +194,24 @@ function sendForm<T>(path: string, form: FormData): Promise<T> {
       );
     xhr.send(form);
   });
+}
+
+/** Network drops mid-upload are common on mobile data, so try a few times before giving up. */
+async function sendForm<T>(path: string, form: FormData): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await sendFormOnce<T>(path, form);
+    } catch (reason: unknown) {
+      lastError = reason;
+      // Only retry network failures, not server answers or timeouts.
+      if (
+        !(reason instanceof ApiError) ||
+        !reason.message.startsWith('Upload failed: could not reach')
+      )
+        throw reason;
+      await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }

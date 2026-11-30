@@ -162,3 +162,48 @@ describe('mappers', () => {
     });
   });
 });
+
+describe('notifications from the live server', () => {
+  // Real shape: no sender object, no type, no post id; only a sentence, a photo and small objects.
+  const live = {
+    uuid: 'n1',
+    message: 'sirice0623 sent you follow request.',
+    count: 0,
+    seen: true,
+    sender_image: 'http://www.moodflik.com/api/media/img/a.jpg',
+    datetime: '2026-11-24 10:26:49',
+    comment: null,
+    favourite: null,
+    reaction: null,
+    follow: null,
+    chat_room: null,
+    follow_request: { user_id: 'u-sirice' },
+  };
+
+  test('takes the sender from the sentence, the photo and the request', () => {
+    const item = mapNotification(live as never);
+    expect(item.kind).toBe('follow-request');
+    expect(item.actor).toMatchObject({ id: 'u-sirice', username: 'sirice0623' });
+    expect(item.actor?.photoUrl).toContain('/api/media/img/a.jpg');
+    expect(item.title).toBe('sent you follow request.');
+  });
+
+  test('works out the kind from the words when there is no type', () => {
+    const kind = (message: string) =>
+      mapNotification({ ...live, message, follow_request: null } as never).kind;
+    expect(kind('sunny27 commented on your post.')).toBe('comment');
+    expect(kind('sunny27 reacted to your post.')).toBe('reaction');
+    expect(kind('sunny27 added your post into favourites.')).toBe('favourite');
+    expect(kind('sunny27 sent you a DM request.')).toBe('message-request');
+  });
+
+  test('finds the post when the server nests it', () => {
+    const item = mapNotification({
+      ...live,
+      message: 'sunny27 commented on your post.',
+      follow_request: null,
+      comment: { post_id: 'p1' },
+    } as never);
+    expect(item.postId).toBe('p1');
+  });
+});
