@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 150" width="800" height="150">
+  <defs>
+    <style>
+      .label { font: 800 18px 'Nunito', 'Segoe UI', Arial, sans-serif; }
+      .small { font: 600 13px 'Lato', 'Segoe UI', Arial, sans-serif; fill: #6B6B6B; }
+      .beat  { animation: beat 1.8s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+      .beat2 { animation: beat 1.8s ease-in-out infinite; animation-delay: -.9s; transform-box: fill-box; transform-origin: center; }
+      @keyframes beat { 0%,100% { transform: scale(1); } 50% { transform: scale(1.2); } }
+    </style>
+    <clipPath id="bar"><rect x="110" y="62" width="580" height="26" rx="13"/></clipPath>
+  </defs>
+
+  <rect x="1" y="1" width="798" height="148" rx="22" fill="#F2F2F2" stroke="#6D0AC7" stroke-opacity="0.25" stroke-width="2"/>
+
+  <text class="label" x="400" y="40" text-anchor="middle" fill="#6D0AC7">Mood Meter</text>
+
+  <!-- like icon -->
+  <g transform="translate(62 75)">
+    <g class="beat">
+      <circle r="26" fill="#22C55E" opacity="0.15"/>
+      <path d="M0 12 C-20 -1 -17 -17 -8 -17 C-3 -17 0 -12 0 -9 C0 -12 3 -17 8 -17 C17 -17 20 -1 0 12 Z" fill="#22C55E"/>
+    </g>
+  </g>
+  <!-- dislike icon -->
+  <g transform="translate(738 75)">
+    <g class="beat2">
+      <circle r="26" fill="#EF4444" opacity="0.15"/>
+      <path d="M0 12 C-20 -1 -17 -17 -8 -17 C-3 -17 0 -12 0 -9 C0 -12 3 -17 8 -17 C17 -17 20 -1 0 12 Z" fill="#EF4444"/>
+      <path d="M1 -11 L-3 -3 L3 1 L-2 9" fill="none" stroke="#F2F2F2" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- bar -->
+  <g clip-path="url(#bar)">
+    <rect x="110" y="62" width="580" height="26" fill="#EF4444"/>
+    <rect x="110" y="62" width="380" height="26" fill="#22C55E">
+      <animate attributeName="width" values="380;220;460;300;380" dur="7s" repeatCount="indefinite" calcMode="spline"
+               keySplines=".4 0 .2 1;.4 0 .2 1;.4 0 .2 1;.4 0 .2 1"/>
+    </rect>
+  </g>
+  <!-- knob -->
+  <circle cx="490" cy="75" r="17" fill="#6D0AC7" stroke="#FFFFFF" stroke-width="4">
+    <animate attributeName="cx" values="490;330;570;410;490" dur="7s" repeatCount="indefinite" calcMode="spline"
+             keySplines=".4 0 .2 1;.4 0 .2 1;.4 0 .2 1;.4 0 .2 1"/>
+  </circle>
+
+  <text class="small" x="110" y="118">Like</text>
+  <text class="small" x="690" y="118" text-anchor="end">Dislike</text>
+</svg>
