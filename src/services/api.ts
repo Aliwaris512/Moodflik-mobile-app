@@ -50,6 +50,7 @@ type Query = Record<string, string | number | boolean | undefined | null>;
 
 export type RequestOptions = {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  baseUrl?: string;
   body?: unknown;
   form?: FormData;
   query?: Query;
@@ -68,7 +69,16 @@ const withQuery = (path: string, query?: Query) => {
 };
 
 export async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, form, query, auth = true, fallbackError, timeoutMs } = options;
+  const {
+    method = 'GET',
+    baseUrl = API_BASE,
+    body,
+    form,
+    query,
+    auth = true,
+    fallbackError,
+    timeoutMs,
+  } = options;
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (auth && authToken) headers.Authorization = `Bearer ${authToken}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -78,7 +88,7 @@ export async function request<T = unknown>(path: string, options: RequestOptions
   if (Platform.OS !== 'web') headers.Connection = 'close';
   // On a plain-HTTP dev server some mobile networks mishandle PATCH/PUT/DELETE, so those are
   // tunnelled over POST. A production HTTPS server gets the real methods.
-  const tunnelMethods = API_BASE.startsWith('http:');
+  const tunnelMethods = baseUrl.startsWith('http:');
   const wireMethod = !tunnelMethods || method === 'GET' || method === 'POST' ? method : 'POST';
   if (wireMethod !== method) headers['X-HTTP-Method-Override'] = method;
   const retryable = method !== 'POST';
@@ -87,7 +97,7 @@ export async function request<T = unknown>(path: string, options: RequestOptions
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs ?? TIMEOUT_MS);
     try {
-      response = await fetch(`${API_BASE}${withQuery(path, query)}`, {
+      response = await fetch(`${baseUrl}${withQuery(path, query)}`, {
         method: wireMethod,
         headers,
         body:
@@ -104,7 +114,7 @@ export async function request<T = unknown>(path: string, options: RequestOptions
       throw new ApiError(
         aborted
           ? 'The server took too long to respond. Please try again.'
-          : `Cannot reach Moodflik at ${API_BASE} (${reason instanceof Error ? reason.message : 'network error'}). Check that the backend is running and your phone is on the same Wi-Fi.`,
+          : `Cannot reach Moodflik at ${baseUrl} (${reason instanceof Error ? reason.message : 'network error'}). Check that the backend is running and your phone is on the same Wi-Fi.`,
         0,
         { cause: reason },
       );

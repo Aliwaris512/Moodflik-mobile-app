@@ -13,17 +13,21 @@ import type {
 } from '@/types/moodflik';
 import { ApiError, request, uploadFile, type PickedFile } from './api';
 import { setFollowerIds, setSentRequests } from './followState';
+import { createWhyCommentsRepository } from './whyCommentsRepository';
 import {
   mapComment,
   mapMessage,
   mapMessageRequest,
   mapNotification,
   mapPost,
+  mapProfileUpdateFields,
   mapRoom,
   mapThread,
   mapUser,
   toIsoDate,
+  uniqueComments,
   type RawChat,
+  type ProfileUpdateFields,
 } from './mappers';
 
 export type Page<T> = { items: T[]; nextCursor: string | null };
@@ -324,24 +328,6 @@ async function followLists(userId: string): Promise<FollowLists> {
   };
 }
 
-/** The editable parts of an account, sent together on every profile update. */
-const profileFields = [
-  'username',
-  'email',
-  'first_name',
-  'last_name',
-  'date_of_birth',
-  'gender',
-  'city',
-  'country',
-  'bio',
-  'me',
-  'like',
-  'dislike',
-  'photo_url',
-  'cover_photo_url',
-] as const;
-
 export const profileService = {
   followLists,
 
@@ -399,44 +385,23 @@ export const profileService = {
     };
   },
 
-  async updateProfile(
-    userId: string,
-    fields: Partial<{
-      firstName: string;
-      lastName: string;
-      bio: string;
-      city: string;
-      threeWords: string;
-      loves: string;
-      dislikes: string;
-      photoUrl: string;
-      coverUrl: string;
-    }>,
-  ): Promise<User> {
-    const body: Json = {};
-    if (fields.firstName !== undefined) body.first_name = fields.firstName;
-    if (fields.lastName !== undefined) body.last_name = fields.lastName;
-    if (fields.bio !== undefined) body.bio = fields.bio;
-    if (fields.city !== undefined) body.city = fields.city;
-    if (fields.threeWords !== undefined) body.me = fields.threeWords;
-    if (fields.loves !== undefined) body.like = fields.loves;
-    if (fields.dislikes !== undefined) body.dislike = fields.dislikes;
-    if (fields.photoUrl !== undefined) body.photo_url = fields.photoUrl;
-    if (fields.coverUrl !== undefined) body.cover_photo_url = fields.coverUrl;
-    // The live server's update reads several fields from the body (the website always sends the whole
-    // profile), so a photo-only update fails with errors like "'email'" or "'username'". Send the
-    // account's current values for everything that was not changed.
-    const current = await request<Json>(`/user/${userId}/`, {
-      fallbackError: 'We could not save your profile.',
-    });
-    for (const key of profileFields) {
-      const value = current[key];
-      if (body[key] === undefined && value !== undefined && value !== null) body[key] = value;
-    }
+  async updateProfile(userId: string, fields: ProfileUpdateFields): Promise<User> {
+    const body = mapProfileUpdateFields(fields);
+    if (!Object.keys(body).length) return profileService.getUser(userId);
     const raw = await request<Json>(`/user/${userId}/`, {
       method: 'PATCH',
       body,
       fallbackError: 'We could not save your profile.',
+    });
+    return mapUser(raw as never);
+  },
+
+  async updateBio(userId: string, bio: string | null): Promise<User> {
+    const raw = await request<Json>(`/user/${userId}/`, {
+      method: 'PATCH',
+      baseUrl: 'https://www.moodflik.com/api',
+      body: { bio },
+      fallbackError: 'We could not save your bio.',
     });
     return mapUser(raw as never);
   },
@@ -522,18 +487,59 @@ export const profileService = {
 /* ------------------------------------------------------------------ */
 
 const recentComments = new Map<string, { at: number; result: Promise<Comment> }>();
+const commentCountCache = new Map<string, { count: number; updatedAt: number }>();
+const commentCountRequests = new Map<string, Promise<number>>();
+const commentCountSubscribers = new Map<string, Set<(count: number) => void>>();
+const COMMENT_COUNT_CACHE_MS = 30_000;
+
+function publishCommentCount(postId: string, count: number) {
+  commentCountCache.set(postId, { count, updatedAt: Date.now() });
+  commentCountSubscribers.get(postId)?.forEach((notify) => notify(count));
+}
 
 export const commentsService = {
   async list(postId: string): Promise<Comment[]> {
     const data = await request<Json[]>(`/get_post_comments/${postId}`);
-    return data.map((raw) => mapComment(raw as never));
+    const comments = uniqueComments(data.map((raw) => mapComment(raw as never)));
+    publishCommentCount(postId, comments.length);
+    return comments;
+  },
+
+  cachedCount(postId: string): number | undefined {
+    const cached = commentCountCache.get(postId);
+    if (!cached || Date.now() - cached.updatedAt > COMMENT_COUNT_CACHE_MS) return undefined;
+    return cached.count;
+  },
+
+  async count(postId: string): Promise<number> {
+    const cached = this.cachedCount(postId);
+    if (cached !== undefined) return cached;
+    const inFlight = commentCountRequests.get(postId);
+    if (inFlight) return inFlight;
+    const countRequest = this.list(postId).then((comments) => comments.length);
+    commentCountRequests.set(postId, countRequest);
+    try {
+      return await countRequest;
+    } finally {
+      commentCountRequests.delete(postId);
+    }
+  },
+
+  subscribeCount(postId: string, notify: (count: number) => void): () => void {
+    const subscribers = commentCountSubscribers.get(postId) ?? new Set();
+    subscribers.add(notify);
+    commentCountSubscribers.set(postId, subscribers);
+    return () => {
+      subscribers.delete(notify);
+      if (!subscribers.size) commentCountSubscribers.delete(postId);
+    };
   },
 
   async create(postId: string, comment: string): Promise<Comment> {
     // A double tap or a retry must not post the same comment twice: an identical comment sent a
     // moment ago (or still in flight) is reused instead of being sent again.
     const text = comment.trim();
-    const key = `${postId}|${text}`;
+    const key = `post|${postId}|${text}`;
     const earlier = recentComments.get(key);
     if (earlier && Date.now() - earlier.at < 30_000) return earlier.result;
     const result = (async () => {
@@ -550,12 +556,24 @@ export const commentsService = {
     result.catch(() => recentComments.delete(key));
     return result;
   },
+
+  why: createWhyCommentsRepository(request),
 };
 
 export const askWhyService = {
   async listThreads(postId: string): Promise<AskThread[]> {
-    const result = await request<{ data: Json[] }>(`/post_threads/${postId}`);
-    return result.data.map(mapThread);
+    try {
+      const result = await request<{ data: Json[] }>(`/post_threads/${postId}`);
+      return result.data.map(mapThread);
+    } catch (reason: unknown) {
+      if (
+        reason instanceof ApiError &&
+        reason.status === 404 &&
+        /no threads found/i.test(reason.message)
+      )
+        return [];
+      throw reason;
+    }
   },
 
   async createThread(postId: string, question: string): Promise<AskThread> {
@@ -587,8 +605,16 @@ export const askWhyService = {
     return mapComment({ ...result.data, post: result.data.thread } as never);
   },
 
-  async reactToWhy(postId: string, reaction: Reaction): Promise<void> {
+  async reactToWhy(
+    postId: string,
+    reaction: Reaction,
+  ): Promise<{ likes: number; dislikes: number }> {
     await request('/why_reactions/', { method: 'POST', body: { post: postId, reaction } });
+    const updatedPost = await feedService.get(postId);
+    return {
+      likes: updatedPost.whyLikes ?? 0,
+      dislikes: updatedPost.whyDislikes ?? 0,
+    };
   },
 };
 
@@ -653,8 +679,14 @@ export const notificationService = {
     return nested?.uuid;
   },
 
-  async markAllSeen(): Promise<void> {
-    await request('/notifications/mark_all_seen/', { method: 'POST' });
+  async markAllSeen(notificationIds: string[] = []): Promise<void> {
+    try {
+      await request('/notifications/mark_all_seen/', { method: 'POST' });
+    } catch (reason: unknown) {
+      if (!(reason instanceof ApiError) || reason.status !== 404 || !notificationIds.length)
+        throw reason;
+      await Promise.all(notificationIds.map((id) => notificationService.markSeen(id)));
+    }
   },
 };
 

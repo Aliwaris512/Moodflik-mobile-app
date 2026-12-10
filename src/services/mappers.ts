@@ -8,6 +8,7 @@ import type {
   Notification,
   NotificationKind,
   Post,
+  Reaction,
   User,
 } from '@/types/moodflik';
 
@@ -57,6 +58,9 @@ type RawPost = {
   enable_ask_why?: boolean;
   why_like_count?: number | null;
   why_dislike_count?: number | null;
+  why_comments_count?: number;
+  has_why_question?: boolean;
+  why_reacted?: Reaction | null;
 };
 
 type RawComment = {
@@ -70,6 +74,30 @@ type RawComment = {
   comment: string;
   created_at: string;
 };
+
+export type ProfileUpdateFields = Partial<{
+  firstName: string;
+  lastName: string;
+  city: string;
+  threeWords: string;
+  loves: string;
+  dislikes: string;
+  photoUrl: string;
+  coverUrl: string;
+}>;
+
+export function mapProfileUpdateFields(fields: ProfileUpdateFields): Record<string, string> {
+  const body: Record<string, string> = {};
+  if (fields.firstName !== undefined) body.first_name = fields.firstName;
+  if (fields.lastName !== undefined) body.last_name = fields.lastName;
+  if (fields.city !== undefined) body.city = fields.city;
+  if (fields.threeWords !== undefined) body.me = fields.threeWords;
+  if (fields.loves !== undefined) body.like = fields.loves;
+  if (fields.dislikes !== undefined) body.dislike = fields.dislikes;
+  if (fields.photoUrl !== undefined) body.photo_url = fields.photoUrl;
+  if (fields.coverUrl !== undefined) body.cover_photo_url = fields.coverUrl;
+  return body;
+}
 
 /* Dates ------------------------------------------------------------- */
 
@@ -186,8 +214,11 @@ export function mapPost(raw: RawPost, currentUserId?: string | null): Post {
     type,
     mine: !!currentUserId && raw.posted_by === currentUserId,
     askWhy: raw.enable_ask_why ?? true,
+    hasWhyQuestion: raw.has_why_question ?? false,
     whyLikes: raw.why_like_count ?? 0,
     whyDislikes: raw.why_dislike_count ?? 0,
+    whyReacted: raw.why_reacted ?? undefined,
+    whyComments: raw.why_comments_count ?? 0,
     mood: raw.mood_type || (type === 'dislike' ? 'I dislike' : 'I’m loving'),
     content: raw.content ?? '',
     why: raw.why_content || undefined,
@@ -225,6 +256,16 @@ export function mapComment(raw: RawComment): Comment {
     body: raw.comment,
     createdAt: timeAgo(raw.created_at),
   };
+}
+
+export function uniqueComments(comments: Comment[]): Comment[] {
+  const seen = new Set<string>();
+  return comments.filter((item) => {
+    const key = `${item.author.id}|${item.body.trim()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export function mapThread(raw: Record<string, unknown>): AskThread {
