@@ -17,6 +17,11 @@ const row = {
   post_type: 'like',
   mood_type: 'I’m loving',
   why_content: 'Golden hour',
+  why_comments_count: 3,
+  has_why_question: true,
+  why_reacted: 'dislike',
+  why_like_count: 1,
+  why_dislike_count: 2,
   like_count: 4,
   dislike_count: 1,
   comments_count: 2,
@@ -39,6 +44,13 @@ describe('toPost', () => {
     expect(post.mood).toBe('I’m loving');
     expect(post.likes).toBe(4);
     expect(post.reacted).toBe('like');
+    expect(post).toMatchObject({
+      whyComments: 3,
+      hasWhyQuestion: true,
+      whyReacted: 'dislike',
+      whyLikes: 1,
+      whyDislikes: 2,
+    });
     expect(post.favourite).toBe(true);
     expect(post.media).toEqual([{ uri: 'https://cdn.example/clip.mp4', type: 'video' }]);
   });

@@ -1,7 +1,13 @@
-import React, { PropsWithChildren, useEffect, useRef, useState } from 'react';
+import React, {
+  PropsWithChildren,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   Easing,
   PanResponder,
@@ -29,7 +35,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, layout, radius, spacing, typography } from '@/constants/theme';
 import { RAIL_WIDTH, useResponsive } from '@/hooks/use-responsive';
 import { useAuth } from '@/context/AuthContext';
-import { askWhyService, feedService, postService, profileService } from '@/services/repositories';
+import {
+  askWhyService,
+  commentsService,
+  feedService,
+  postService,
+  profileService,
+} from '@/services/repositories';
 import { useFollowState } from '@/services/followState';
 import type {
   Comment,
@@ -56,7 +68,7 @@ const icons = {
   chat: { ios: 'bubble.left.and.bubble.right', android: 'forum', web: 'forum' },
   heart: { ios: 'heart.fill', android: 'favorite', web: 'favorite' },
   heartOutline: { ios: 'heart', android: 'favorite', web: 'favorite' },
-  thumbDown: { ios: 'hand.thumbsdown.fill', android: 'thumb_down', web: 'thumb_down' },
+  flipHeart: { ios: 'heart.fill', android: 'favorite', web: 'favorite' },
   back: { ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' },
   menu: { ios: 'line.3.horizontal', android: 'menu', web: 'menu' },
   more: { ios: 'ellipsis', android: 'more_vert', web: 'more_vert' },
@@ -100,13 +112,18 @@ export function Icon({
   size?: number;
   color?: string;
 }) {
-  return (
+  const icon = (
     <SymbolView
       name={icons[name]}
       size={size}
       tintColor={color}
       style={{ width: size, height: size }}
     />
+  );
+  return name === 'flipHeart' ? (
+    <View style={{ transform: [{ rotate: '180deg' }] }}>{icon}</View>
+  ) : (
+    icon
   );
 }
 
@@ -634,6 +651,7 @@ export function Input({
   error,
   hint,
   icon,
+  iconColor,
   secureToggle = false,
   rightIcon,
   onRightPress,
@@ -644,6 +662,7 @@ export function Input({
   error?: string;
   hint?: string;
   icon?: IconName;
+  iconColor?: string;
   secureToggle?: boolean;
   rightIcon?: IconName;
   onRightPress?: () => void;
@@ -662,7 +681,13 @@ export function Input({
           props.multiline && styles.inputFieldMultiline,
         ]}
       >
-        {icon && <Icon name={icon} size={20} color={focused ? colors.primary : colors.muted} />}
+        {icon && (
+          <Icon
+            name={icon}
+            size={20}
+            color={iconColor ?? (focused ? colors.primary : colors.muted)}
+          />
+        )}
         <TextInput
           placeholderTextColor={colors.muted}
           {...props}
@@ -815,6 +840,8 @@ export function SearchBar({
 
 /** Public web address used in shared links. */
 const SHARE_BASE_URL = 'https://www.moodflik.com';
+const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.moodflik';
+const APP_STORE_URL = 'https://apps.apple.com/us/app/moodflik/id6466197497';
 
 export type MoodSide = 'love' | 'dislike';
 
@@ -829,7 +856,20 @@ export const moodOptions: Record<MoodSide, string[]> = {
     "I'm so grateful",
     "I'm feeling super motivated",
   ],
-  dislike: ['I dislike', "I'm frustrated", "I'm upset", "I'm angry", "I'm P****d"],
+  dislike: ['I dislike', "I'm frustrated", "I'm upset", "I'm angry", "I'm sad"],
+};
+
+export const moodExamples: Record<string, string> = {
+  "I'm loving": 'My lazy Saturday morning with absolutely no plans! ☀️',
+  "I'm excited": "About my next holiday can't come soon enough! ✈️",
+  "I'm so obsessed with": 'This new thai restaurant! I feel like trying everything! 🍜',
+  "I'm so grateful": 'For the little things that make life beautiful. ❤️',
+  "I'm feeling super motivated": "About my new goals, it's time to make things happen! 💪",
+  'I dislike': 'This rain immediately after drying out my clothes! 😭',
+  "I'm frustrated": 'With my Wi-Fi stopping mid meeting! 😤',
+  "I'm upset": 'With plans getting cancelled at the last minute! 😒',
+  "I'm angry": 'With people who chew loudly! JUST WHY?! 🤬',
+  "I'm sad": 'About missing moments I wish I could relive. 🥺',
 };
 
 const MOOD_SMILE = 'What’s got you smiling today?';
@@ -1426,11 +1466,7 @@ function HeartBurst({
 
 /** The Moodflik "disagree" heart: the same heart, upside down. */
 export function FlipHeart({ size, color }: { size: number; color: string }) {
-  return (
-    <View style={{ transform: [{ rotate: '180deg' }] }}>
-      <Icon name="heart" size={size} color={color} />
-    </View>
-  );
+  return <Icon name="flipHeart" size={size} color={color} />;
 }
 
 /** The old app's two overlapping speech bubbles: the comment icon for a post's Why. */
@@ -1442,14 +1478,7 @@ export function WhyCommentIcon({
   size?: number;
   color?: string;
 }) {
-  return (
-    <Image
-      source={require('../../assets/moodflik/why-comment.png')}
-      style={{ width: size * (207 / 162), height: size, tintColor: color }}
-      resizeMode="contain"
-      accessibilityElementsHidden
-    />
-  );
+  return <Icon name="comment" size={size} color={color} />;
 }
 
 /** Green heart, a slash, then the upside-down red heart: "things you love and dislike". */
@@ -1463,7 +1492,7 @@ export function LoveDislikeIcon({ size = 18 }: { size?: number }) {
           height: size * 1.2,
           borderRadius: 1,
           backgroundColor: colors.muted,
-          transform: [{ rotate: '20deg' }],
+          transform: [{ rotate: '0deg' }],
         }}
       />
       <FlipHeart size={size} color={colors.danger} />
@@ -1552,6 +1581,12 @@ export function ActionMenu({
 
 /** Posts whose "Ask why" the user has already used; the option goes away afterwards. */
 const askedWhyPosts = new Set<string>();
+const askedWhySubscribers = new Set<(postId: string) => void>();
+
+export function markPostAskedWhy(postId: string) {
+  askedWhyPosts.add(postId);
+  askedWhySubscribers.forEach((notify) => notify(postId));
+}
 
 /* ------------------------------------------------------------------ */
 /* Block, mute and report dialogs                                      */
@@ -1832,8 +1867,25 @@ export function PostCard({
   const [whyOpen, setWhyOpen] = useState(false);
   const [whyLikes, setWhyLikes] = useState(post.whyLikes ?? 0);
   const [whyDislikes, setWhyDislikes] = useState(post.whyDislikes ?? 0);
+  const [whyReaction, setWhyReaction] = useState(post.whyReacted);
+  const whyComments = post.whyComments ?? 0;
+  const subscribeCommentsCount = useCallback(
+    (notify: () => void) => commentsService.subscribeCount(post.id, notify),
+    [post.id],
+  );
+  const getCommentsCount = useCallback(
+    () => commentsService.cachedCount(post.id) ?? post.comments,
+    [post.id, post.comments],
+  );
+  const commentsCount = useSyncExternalStore(
+    subscribeCommentsCount,
+    getCommentsCount,
+    getCommentsCount,
+  );
   const [follow, setFollow] = useFollowState(post.author);
-  const [askedWhy, setAskedWhy] = useState(askedWhyPosts.has(post.id));
+  const [askedWhy, setAskedWhy] = useState(
+    () => !!post.hasWhyQuestion || askedWhyPosts.has(post.id),
+  );
   const [agreeBurst, setAgreeBurst] = useState(0);
   const [disagreeBurst, setDisagreeBurst] = useState(0);
   const [savedBurst, setSavedBurst] = useState(0);
@@ -1848,6 +1900,7 @@ export function PostCard({
     'none' | 'options' | 'report' | 'delete' | 'mute' | 'block' | 'unfollow'
   >('none');
   const [note, setNote] = useState('');
+  const hideAskWhy = askedWhy || !!post.hasWhyQuestion || askedWhyPosts.has(post.id);
   const dislike = post.type ? post.type === 'dislike' : isDislikeMood(post.mood);
   const tint = dislike ? colors.danger : colors.success;
   const soft = dislike ? colors.dangerSoft : colors.successSoft;
@@ -1855,6 +1908,22 @@ export function PostCard({
   const disliked = reaction === 'dislike';
   const isMine = !!post.mine;
   const { compact } = useResponsive();
+
+  useEffect(() => {
+    void commentsService.count(post.id).catch((reason: unknown) => {
+      console.error('Unable to verify comment count', reason);
+    });
+  }, [post.id]);
+
+  useEffect(() => {
+    const update = (postId: string) => {
+      if (postId === post.id) setAskedWhy(true);
+    };
+    askedWhySubscribers.add(update);
+    return () => {
+      askedWhySubscribers.delete(update);
+    };
+  }, [post.id]);
 
   const fail = (reason: unknown, fallback: string) => {
     console.error(fallback, reason);
@@ -1927,7 +1996,13 @@ export function PostCard({
   const sharePost = async () => {
     try {
       const result = await Share.share({
-        message: `Hey, check out this mood on Moodflik\n${SHARE_BASE_URL}/post/${post.id}`,
+        message: [
+          `Hey, check out this mood on Moodflik\n${SHARE_BASE_URL}/post/${post.id}`,
+          '',
+          'Download Moodflik:',
+          `Google Play: ${PLAY_STORE_URL}`,
+          `App Store: ${APP_STORE_URL}`,
+        ].join('\n'),
       });
       if (result.action === Share.sharedAction) await feedService.share(post.id);
     } catch (reason: unknown) {
@@ -1935,11 +2010,34 @@ export function PostCard({
     }
   };
   const reactToWhy = async (type: 'like' | 'dislike') => {
+    const previous = {
+      reaction: whyReaction,
+      likes: whyLikes,
+      dislikes: whyDislikes,
+    };
+    const nextReaction = previous.reaction === type ? undefined : type;
+    setWhyReaction(nextReaction);
+    setWhyLikes((value) =>
+      Math.max(
+        0,
+        value + (type === 'like' ? (nextReaction ? 1 : -1) : previous.reaction === 'like' ? -1 : 0),
+      ),
+    );
+    setWhyDislikes((value) =>
+      Math.max(
+        0,
+        value +
+          (type === 'dislike' ? (nextReaction ? 1 : -1) : previous.reaction === 'dislike' ? -1 : 0),
+      ),
+    );
     try {
-      await askWhyService.reactToWhy(post.id, type);
-      if (type === 'like') setWhyLikes((value) => value + 1);
-      else setWhyDislikes((value) => value + 1);
+      const fresh = await askWhyService.reactToWhy(post.id, type);
+      setWhyLikes(fresh.likes);
+      setWhyDislikes(fresh.dislikes);
     } catch (reason: unknown) {
+      setWhyReaction(previous.reaction);
+      setWhyLikes(previous.likes);
+      setWhyDislikes(previous.dislikes);
       fail(reason, 'We could not save your reaction.');
     }
   };
@@ -1990,7 +2088,10 @@ export function PostCard({
         </Pressable>
         <View style={styles.authorCopy}>
           <Text style={styles.authorName} numberOfLines={1}>
-            {post.author.displayName} <Text style={styles.username}>@{post.author.username}</Text>
+            {post.author.displayName}
+          </Text>
+          <Text style={styles.username} numberOfLines={1}>
+            @{post.author.username}
           </Text>
           {!!post.edited && <Text style={styles.time}>Edited</Text>}
         </View>
@@ -2040,8 +2141,12 @@ export function PostCard({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Agree with this reason"
+              accessibilityState={{ selected: whyReaction === 'like' }}
               onPress={() => void reactToWhy('like')}
-              style={styles.whyReact}
+              style={[
+                styles.whyReact,
+                whyReaction === 'like' && { backgroundColor: colors.successSoft },
+              ]}
             >
               <Icon name="heart" size={15} color={colors.success} />
               <Text style={styles.actionCount}>{whyLikes}</Text>
@@ -2049,20 +2154,24 @@ export function PostCard({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Disagree with this reason"
+              accessibilityState={{ selected: whyReaction === 'dislike' }}
               onPress={() => void reactToWhy('dislike')}
-              style={styles.whyReact}
+              style={[
+                styles.whyReact,
+                whyReaction === 'dislike' && { backgroundColor: colors.dangerSoft },
+              ]}
             >
               <FlipHeart size={15} color={colors.danger} />
               <Text style={styles.actionCount}>{whyDislikes}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Comments on this post"
-              onPress={() => (onComment ? onComment() : router.push(`/comments?postId=${post.id}`))}
+              accessibilityLabel="Comments on this Why insight"
+              onPress={() => router.push(`/comments?postId=${post.id}&mode=why`)}
               style={styles.whyReact}
             >
               <WhyCommentIcon size={18} color={colors.muted} />
-              <Text style={styles.actionCount}>({post.comments})</Text>
+              <Text style={styles.actionCount}>({whyComments})</Text>
             </Pressable>
           </View>
         </View>
@@ -2099,7 +2208,7 @@ export function PostCard({
           style={styles.actionPill}
         >
           <Icon name="comment" size={18} color={colors.muted} />
-          <Text style={styles.actionCount}>{post.comments}</Text>
+          <Text style={styles.actionCount}>{commentsCount}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -2117,7 +2226,7 @@ export function PostCard({
         >
           <Icon name="share" size={18} color={colors.muted} />
         </Pressable>
-        {post.why ? (
+        {post.why && (
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: whyOpen }}
@@ -2129,21 +2238,15 @@ export function PostCard({
               <Icon name="chevronDown" size={16} />
             </View>
           </Pressable>
-        ) : (
-          post.askWhy !== false &&
-          !askedWhy && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                askedWhyPosts.add(post.id);
-                setAskedWhy(true);
-                router.push(`/ask-why-threads?postId=${post.id}`);
-              }}
-              style={[styles.whyButton, styles.whyButtonEnd]}
-            >
-              <Text style={styles.whyButtonText}>Ask why</Text>
-            </Pressable>
-          )
+        )}
+        {post.askWhy !== false && !hideAskWhy && !isMine && (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push(`/ask-why-threads?postId=${post.id}`)}
+            style={[styles.whyButton, styles.whyButtonEnd]}
+          >
+            <Text style={styles.whyButtonText}>Ask why</Text>
+          </Pressable>
         )}
       </View>
 
@@ -2272,6 +2375,14 @@ export function ThreadItem({ thread, onPress }: { thread: Thread; onPress: () =>
           {thread.post.content}
         </Text>
       </View>
+      {!!thread.post.why && (
+        <View style={styles.threadWhy}>
+          <AppText variant="caption" color={tint}>
+            Why?
+          </AppText>
+          <AppText numberOfLines={3}>{thread.post.why}</AppText>
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -3097,6 +3208,13 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   threadTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  threadWhy: {
+    marginTop: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    gap: spacing.xs,
+  },
   threadIcon: {
     width: 40,
     height: 40,

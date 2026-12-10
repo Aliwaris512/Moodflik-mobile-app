@@ -4,12 +4,14 @@ import {
   mapMessage,
   mapNotification,
   mapPost,
+  mapProfileUpdateFields,
   mapRoom,
   mapUser,
   notificationKind,
   parseServerDate,
   timeAgo,
   toIsoDate,
+  uniqueComments,
 } from './mappers';
 
 describe('error messages', () => {
@@ -48,6 +50,23 @@ describe('dates', () => {
 });
 
 describe('mappers', () => {
+  test('builds profile patches with only explicitly changed fields', () => {
+    expect(mapProfileUpdateFields({ threeWords: 'kind, curious, calm' })).toEqual({
+      me: 'kind, curious, calm',
+    });
+    expect(mapProfileUpdateFields({ loves: '' })).toEqual({ like: '' });
+  });
+
+  test('deduplicates identical comments for consistent displayed counts', () => {
+    const comments = [
+      { id: 'c1', author: { id: 'u1' }, body: 'Yes same here, can’t wait!' },
+      { id: 'c2', author: { id: 'u1' }, body: 'Yes same here, can’t wait!' },
+      { id: 'c3', author: { id: 'u2' }, body: 'Yes same here, can’t wait!' },
+      { id: 'c4', author: { id: 'u1' }, body: 'A different comment' },
+    ] as never[];
+    expect(uniqueComments(comments).map((comment) => comment.id)).toEqual(['c1', 'c3', 'c4']);
+  });
+
   test('maps a user', () => {
     const user = mapUser(
       {

@@ -43,6 +43,7 @@ import {
   Composer,
   ConversationItem,
   Divider,
+  FlipHeart,
   Icon,
   Input,
   MenuRow,
@@ -63,6 +64,8 @@ import {
   UserListItem,
   commonStyles,
   isDislikeMood,
+  markPostAskedWhy,
+  moodExamples,
   type IconName,
   type MoodSide,
 } from '@/components/ui';
@@ -84,9 +87,10 @@ import {
 } from '@/services/repositories';
 import { useFollowLabel, useFollowState } from '@/services/followState';
 import { clearPendingPhoto, markPendingPhoto } from '@/services/photoPicker';
-import type { PickedFile } from '@/services/api';
+import { ApiError, type PickedFile } from '@/services/api';
 import { mapMessage } from '@/services/mappers';
 import { openSocket, type Socket } from '@/services/realtime';
+import { appendWhyComment } from '@/services/whyCommentsRepository';
 import { useAuth, useMe } from '@/context/AuthContext';
 import { useResponsive } from '@/hooks/use-responsive';
 import {
@@ -198,7 +202,7 @@ const titles: Record<string, string> = {
   'ask-why-threads': 'Ask why',
   'threads-list': 'Trending moods',
   'single-post': 'Post',
-  'my-posts': 'My posts',
+  'my-posts': 'My moods',
   help: 'Help and FAQ',
   'about-us': 'About Us',
   contact: 'Contact Us',
@@ -938,7 +942,7 @@ function TrendingChips() {
           label={mood}
           icon="tag"
           tone={isDislikeMood(mood) ? 'danger' : 'success'}
-          onPress={() => router.push('/threads-list')}
+          onPress={() => router.push(`/threads-list?mood=${encodeURIComponent(mood)}`)}
         />
       ))}
     </View>
@@ -1040,6 +1044,13 @@ function ComposerPrompt() {
 
 function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) {
   const me = useMe();
+  const { userId: requestedUserId, type: requestedType } = useLocalSearchParams<{
+    userId?: string;
+    type?: string;
+  }>();
+  const profileUserId = requestedUserId || me.id;
+  const profileSide: Side | undefined =
+    requestedType === 'like' || requestedType === 'dislike' ? requestedType : undefined;
   const [list, setList] = useState<Post[]>([]);
   const [side, setSide] = useState<MoodSide>('love');
   const [cursors, setCursors] = useState<Record<Side, string | null>>({
@@ -1063,7 +1074,7 @@ function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) 
           ]);
           setList([...loved, ...disliked]);
         } else if (kind === 'my-posts') {
-          setList(await feedService.byUser(me.id));
+          setList(await feedService.byUser(profileUserId, profileSide));
         } else {
           const [loved, disliked] = await Promise.all([
             feedService.list('like'),
@@ -1081,7 +1092,7 @@ function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) 
         setRefreshing(false);
       }
     },
-    [kind, me.id],
+    [kind, profileSide, profileUserId],
   );
   useEffect(() => {
     if (!me.id) return;
@@ -1109,13 +1120,19 @@ function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) 
   };
 
   const r = useResponsive();
-  const visible = kind === 'home' ? list.filter((post) => post.type === feedSide) : list;
+  const visible =
+    kind === 'home'
+      ? list.filter((post) => post.type === feedSide)
+      : kind === 'my-posts' && profileSide
+        ? list.filter((post) => post.type === profileSide)
+        : list;
+  const feedTitle = kind === 'my-posts' && profileUserId !== me.id ? 'Moods' : titles[kind];
   const remove = (id: string) => setList((current) => current.filter((post) => post.id !== id));
   const replace = (next: Post) =>
     setList((current) => current.map((post) => (post.id === next.id ? next : post)));
 
   return (
-    <Shell title={titles[kind]} active={kind === 'my-posts' ? undefined : kind}>
+    <Shell title={feedTitle} active={kind === 'my-posts' ? undefined : kind}>
       <Screen
         refreshing={refreshing}
         onRefresh={() => void load(true)}
@@ -1134,11 +1151,13 @@ function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) 
                 </>
               ) : (
                 <PageTitle
-                  title={titles[kind]}
+                  title={feedTitle}
                   subtitle={
                     kind === 'favourites'
                       ? 'Posts you saved for later.'
-                      : 'Everything you have shared.'
+                      : kind === 'my-posts' && profileUserId !== me.id
+                        ? 'Posts shared by this person.'
+                        : 'Everything you have shared.'
                   }
                 />
               )}
@@ -1174,7 +1193,9 @@ function Feed({ kind = 'home' }: { kind?: 'home' | 'favourites' | 'my-posts' }) 
                   type="empty"
                   message={
                     kind === 'my-posts'
-                      ? 'You have not shared a post yet.'
+                      ? profileUserId === me.id
+                        ? 'You have not shared a mood yet.'
+                        : 'No moods shared yet.'
                       : kind === 'favourites'
                         ? 'No favourites yet.'
                         : 'No moods here yet. Be the first!'
@@ -1478,7 +1499,7 @@ function Profile({ userId }: { userId?: string }) {
                           style={{ flex: 1 }}
                         />
                         <Button
-                          label="My posts"
+                          label="My moods"
                           variant="soft"
                           size="sm"
                           onPress={() => router.push('/my-posts')}
@@ -1526,8 +1547,18 @@ function Profile({ userId }: { userId?: string }) {
                       label="Following"
                       onPress={() => router.push(`/followings${profileQuery}`)}
                     />
-                    <StatTile value={loves} label="Likes" tone="success" />
-                    <StatTile value={dislikes} label="Dislikes" tone="danger" />
+                    <StatTile
+                      value={loves}
+                      label="Likes"
+                      tone="success"
+                      onPress={() => router.push(`/my-posts?userId=${user.id}&type=like`)}
+                    />
+                    <StatTile
+                      value={dislikes}
+                      label="Dislikes"
+                      tone="danger"
+                      onPress={() => router.push(`/my-posts?userId=${user.id}&type=dislike`)}
+                    />
                   </View>
                 </View>
               </Card>
@@ -1553,7 +1584,7 @@ function Profile({ userId }: { userId?: string }) {
                   tint={colors.success}
                 />
                 <AboutRow
-                  icon="thumbDown"
+                  icon="flipHeart"
                   label="Things I dislike"
                   value={user.dislikes}
                   tint={colors.danger}
@@ -1565,20 +1596,38 @@ function Profile({ userId }: { userId?: string }) {
 
               <SectionTitle title="Moods" />
               <View style={styles.twoCol}>
-                <View style={[styles.bigTile, { backgroundColor: colors.success }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="View this user's love moods"
+                  onPress={() => router.push(`/my-posts?userId=${user.id}&type=like`)}
+                  style={({ pressed }) => [
+                    styles.bigTile,
+                    { backgroundColor: colors.success },
+                    pressed && { opacity: 0.85 },
+                  ]}
+                >
                   <View style={styles.bigTileIcon}>
                     <Icon name="heart" size={20} color={colors.white} />
                   </View>
                   <Text style={styles.bigTileValue}>{loves}</Text>
                   <Text style={styles.bigTileLabel}>Things I Love</Text>
-                </View>
-                <View style={[styles.bigTile, { backgroundColor: colors.danger }]}>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="View this user's dislike moods"
+                  onPress={() => router.push(`/my-posts?userId=${user.id}&type=dislike`)}
+                  style={({ pressed }) => [
+                    styles.bigTile,
+                    { backgroundColor: colors.danger },
+                    pressed && { opacity: 0.85 },
+                  ]}
+                >
                   <View style={styles.bigTileIcon}>
-                    <Icon name="thumbDown" size={20} color={colors.white} />
+                    <FlipHeart size={20} color={colors.white} />
                   </View>
                   <Text style={styles.bigTileValue}>{dislikes}</Text>
                   <Text style={styles.bigTileLabel}>Things I Dislike</Text>
-                </View>
+                </Pressable>
               </View>
             </View>
           }
@@ -1752,6 +1801,7 @@ function CreatePost({ edit = false }) {
   const [mediaFile, setMediaFile] = useState<PickedFile | undefined>();
   const [mediaUrl, setMediaUrl] = useState<string | undefined>();
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
+  const contentWasEdited = useRef(false);
   const tint = side === 'love' ? colors.success : colors.danger;
 
   useEffect(() => {
@@ -1821,7 +1871,12 @@ function CreatePost({ edit = false }) {
             { text: 'No', style: 'cancel', onPress: () => router.replace('/home') },
             { text: 'Yes', onPress: () => router.replace('/create-post?side=dislike') },
           ]);
-        } else router.replace('/home');
+        } else {
+          Alert.alert('Posted!', 'Would you also like to make a like post?', [
+            { text: 'No', style: 'cancel', onPress: () => router.replace('/home') },
+            { text: 'Yes', onPress: () => router.replace('/create-post?side=love') },
+          ]);
+        }
       }
     } catch (reason: unknown) {
       setError(messageOf(reason, 'Unable to save this post.'));
@@ -1848,23 +1903,32 @@ function CreatePost({ edit = false }) {
                 onChange={(value) => {
                   setSide(value);
                   setMood('');
+                  if (!edit) {
+                    setContent('');
+                    contentWasEdited.current = false;
+                  }
                 }}
               />
               <Card>
                 <Text style={styles.fieldLabel}>How are you feeling?</Text>
-                <MoodSelector value={mood} onChange={setMood} side={side} />
+                <MoodSelector
+                  value={mood}
+                  onChange={(value) => {
+                    setMood(value);
+                    if (!edit && !contentWasEdited.current) setContent(moodExamples[value] ?? '');
+                  }}
+                  side={side}
+                />
                 {!!mood && (
                   <Text style={[styles.moodPreview, { color: colors.darkText }]}>{mood}…</Text>
                 )}
                 <View style={[styles.contentBox, { borderColor: tint }]}>
                   <Input
                     value={content}
-                    onChangeText={setContent}
-                    placeholder={
-                      side === 'love'
-                        ? 'e.g. My brand new phone! 😍'
-                        : 'e.g. The fact that it rained all day'
-                    }
+                    onChangeText={(value) => {
+                      contentWasEdited.current = true;
+                      setContent(value);
+                    }}
                     multiline
                     numberOfLines={4}
                     maxLength={2000}
@@ -1921,22 +1985,12 @@ function CreatePost({ edit = false }) {
 /* Comments                                                            */
 /* ------------------------------------------------------------------ */
 
-/**
- * Older repeats of the same comment (same person, same words, same time) are stored on the server;
- * show each one once.
- */
-function withoutRepeats(comments: Comment[]): Comment[] {
-  const seen = new Set<string>();
-  return comments.filter((item) => {
-    const key = `${item.author.id}|${item.createdAt}|${item.body}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+function Comments() {
+  const { postId, mode } = useLocalSearchParams<{ postId?: string; mode?: string }>();
+  return mode === 'why' ? <WhyComments postId={postId} /> : <PostComments postId={postId} />;
 }
 
-function Comments() {
-  const { postId } = useLocalSearchParams<{ postId?: string }>();
+function PostComments({ postId }: { postId?: string }) {
   const [post, setPost] = useState<Post | null>(null);
   const [comment, setComment] = useState('');
   const [items, setItems] = useState<Comment[]>([]);
@@ -1947,15 +2001,11 @@ function Comments() {
     if (!postId) return;
     try {
       setState('loading');
-      const [loaded, comments] = await Promise.all([
-        feedService.get(postId),
-        commentsService.list(postId),
-      ]);
-      setPost(loaded);
-      setItems(withoutRepeats(comments));
+      const loaded = await feedService.get(postId);
+      const comments = await commentsService.list(postId);
+      setItems(comments);
       setState('ready');
-      // The post's own counter also includes the repeats the server has stored.
-      setPost({ ...loaded, comments: withoutRepeats(comments).length });
+      setPost({ ...loaded, comments: comments.length });
     } catch (reason: unknown) {
       console.error('Unable to load comments', reason);
       setError(messageOf(reason, 'We could not load this post.'));
@@ -1986,9 +2036,8 @@ function Comments() {
     } finally {
       const fresh = await commentsService.list(postId).catch(() => null);
       if (fresh) {
-        const unique = withoutRepeats(fresh);
-        setItems(unique);
-        setPost((current) => (current ? { ...current, comments: unique.length } : current));
+        setItems(fresh);
+        setPost((current) => (current ? { ...current, comments: fresh.length } : current));
       }
       sendLock.current = false;
       setSending(false);
@@ -2026,6 +2075,120 @@ function Comments() {
             onChangeText={setComment}
             onSend={() => void send()}
             placeholder="Write a comment…"
+            sending={sending}
+          />
+        )}
+      </Keyboard>
+    </Shell>
+  );
+}
+
+function whyCommentsError(reason: unknown, fallback: string): string {
+  if (reason instanceof ApiError) {
+    if (reason.status === 401) return 'Please sign in again to continue.';
+    if (reason.status === 404) return 'Why comments are unavailable for this post.';
+    if (reason.status === 400 || reason.status === 422) return reason.message;
+  }
+  return messageOf(reason, fallback);
+}
+
+function WhyComments({ postId }: { postId?: string }) {
+  const [post, setPost] = useState<Post | null>(null);
+  const [items, setItems] = useState<Comment[]>([]);
+  const [comment, setComment] = useState('');
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!postId) {
+      setError('This post could not be found.');
+      setState('error');
+      return;
+    }
+    try {
+      setState('loading');
+      setError('');
+      const loaded = await feedService.get(postId);
+      setPost(loaded);
+      const comments = await commentsService.why.list(postId);
+      setItems(comments);
+      setPost({ ...loaded, whyComments: comments.length });
+      setState('ready');
+    } catch (reason: unknown) {
+      console.error('Unable to load Why comments', reason);
+      setError(whyCommentsError(reason, 'We could not load Why comments.'));
+      setState('error');
+    }
+  }, [postId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void load(), 0);
+    return () => clearTimeout(timer);
+  }, [load]);
+
+  const sendLock = useRef(false);
+  const send = async () => {
+    const text = comment.trim();
+    if (!text || !postId || sending || sendLock.current) return;
+    sendLock.current = true;
+    try {
+      setSending(true);
+      setError('');
+      const created = await commentsService.why.create(postId, text);
+      const next = appendWhyComment(items, created);
+      setItems(next);
+      setPost((current) => (current ? { ...current, whyComments: next.length } : current));
+      setComment('');
+    } catch (reason: unknown) {
+      console.error('Unable to post Why comment', reason);
+      setError(whyCommentsError(reason, 'We could not post your Why comment.'));
+    } finally {
+      sendLock.current = false;
+      setSending(false);
+    }
+  };
+
+  return (
+    <Shell title="Why comments" actions={false}>
+      <Keyboard>
+        <Screen>
+          {state === 'loading' ? (
+            <StateView type="loading" message="Loading…" />
+          ) : state === 'error' && !post ? (
+            <>
+              <StateView type="error" message={error} />
+              <Button label="Try again" onPress={() => void load()} />
+            </>
+          ) : (
+            post && (
+              <>
+                <PostCard post={post} onRemoved={() => router.back()} />
+                <SectionTitle title={`Why comments (${post.whyComments ?? 0})`} />
+                {items.length ? (
+                  items.map((item) => <CommentItem key={item.id} comment={item} />)
+                ) : state === 'error' ? (
+                  <StateView type="error" message={error} />
+                ) : (
+                  <StateView type="empty" message="No Why comments yet. Start the conversation!" />
+                )}
+                {state === 'error' && (
+                  <>
+                    {!!items.length && <Text style={commonStyles.error}>{error}</Text>}
+                    <Button label="Try again" onPress={() => void load()} />
+                  </>
+                )}
+                {state === 'ready' && !!error && <Text style={commonStyles.error}>{error}</Text>}
+              </>
+            )
+          )}
+        </Screen>
+        {state === 'ready' && (
+          <Composer
+            value={comment}
+            onChangeText={setComment}
+            onSend={() => void send()}
+            placeholder="Comment on this Why…"
             sending={sending}
           />
         )}
@@ -2083,6 +2246,7 @@ function AskWhy({ postId }: { postId: string }) {
         );
       } else {
         const created = await askWhyService.createThread(postId, text);
+        markPostAskedWhy(postId);
         setThreads((current) => [created, ...current]);
       }
       setText('');
@@ -2237,7 +2401,7 @@ function Notifications() {
     setItems((current) => current.map((entry) => ({ ...entry, read: true })));
     auth.setCounts({ notifications: 0 });
     notificationService
-      .markAllSeen()
+      .markAllSeen(items.map((item) => item.id))
       .catch((reason: unknown) => console.error('Unable to mark all seen', reason))
       .finally(() => void auth.refreshCounts());
   };
@@ -3058,6 +3222,7 @@ function RestrictedUsers({ kind }: { kind: 'blocked' | 'muted' }) {
 }
 
 function Threads() {
+  const { mood } = useLocalSearchParams<{ mood?: string }>();
   const [items, setItems] = useState<Awaited<ReturnType<typeof threadService.list>>>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const load = useCallback(() => {
@@ -3094,8 +3259,8 @@ function Threads() {
             <StateView type="error" message="Threads are unavailable." />
             <Button label="Try again" onPress={load} />
           </>
-        ) : items.length ? (
-          items.map((thread) => (
+        ) : (mood ? items.filter((thread) => thread.title === mood) : items).length ? (
+          (mood ? items.filter((thread) => thread.title === mood) : items).map((thread) => (
             <ThreadItem
               key={thread.id}
               thread={thread}
@@ -3103,7 +3268,10 @@ function Threads() {
             />
           ))
         ) : (
-          <StateView type="empty" message="No trending threads yet." />
+          <StateView
+            type="empty"
+            message={mood ? `No trending posts for ${mood} yet.` : 'No trending threads yet.'}
+          />
         )}
       </Screen>
     </Shell>
@@ -3268,6 +3436,7 @@ function ProfileSettings() {
     loves: me.loves ?? '',
     dislikes: me.dislikes ?? '',
   });
+  const savedProfile = useRef(profile);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -3278,14 +3447,16 @@ function ProfileSettings() {
   useEffect(() => {
     if (filled.current || !auth.user?.firstName) return;
     filled.current = true;
-    setProfile({
+    const loadedProfile = {
       displayName: auth.user.displayName,
       bio: auth.user.bio,
       location: auth.user.location ?? '',
       threeWords: auth.user.threeWords ?? '',
       loves: auth.user.loves ?? '',
       dislikes: auth.user.dislikes ?? '',
-    });
+    };
+    savedProfile.current = loadedProfile;
+    setProfile(loadedProfile);
   }, [auth.user]);
   const setField = (key: keyof typeof profile) => (value: string) =>
     setProfile((current) => ({ ...current, [key]: value }));
@@ -3323,20 +3494,40 @@ function ProfileSettings() {
   const save = async () => {
     const [firstName, ...rest] = profile.displayName.trim().split(/\s+/);
     if (!firstName) return setError('Please enter your name.');
+    const updates: Parameters<typeof profileService.updateProfile>[1] = {};
+    if (profile.displayName !== savedProfile.current.displayName) {
+      updates.firstName = firstName;
+      updates.lastName = rest.join(' ');
+    }
+    if (profile.location !== savedProfile.current.location) updates.city = profile.location;
+    if (profile.threeWords !== savedProfile.current.threeWords)
+      updates.threeWords = profile.threeWords;
+    if (profile.loves !== savedProfile.current.loves) updates.loves = profile.loves;
+    if (profile.dislikes !== savedProfile.current.dislikes) updates.dislikes = profile.dislikes;
+    const otherFieldsChanged = Object.keys(updates).length > 0;
+    const bioChanged = profile.bio !== savedProfile.current.bio;
     try {
       setSaving(true);
       setError('');
       setMessage('');
-      await profileService.updateProfile(me.id, {
-        firstName,
-        lastName: rest.join(' '),
-        bio: profile.bio,
-        city: profile.location,
-        threeWords: profile.threeWords,
-        loves: profile.loves,
-        dislikes: profile.dislikes,
-      });
+      if (bioChanged) {
+        const updatedUser = await profileService.updateBio(me.id, profile.bio);
+        const savedBio = updatedUser.bio ?? '';
+        setProfile((current) => ({ ...current, bio: savedBio }));
+        savedProfile.current = { ...savedProfile.current, bio: savedBio };
+        await auth.refreshUser();
+        setMessage(
+          otherFieldsChanged
+            ? 'Your bio has been saved. Save other profile changes separately.'
+            : 'Your profile has been saved.',
+        );
+        return;
+      }
+      if (otherFieldsChanged) {
+        await profileService.updateProfile(me.id, updates);
+      }
       await auth.refreshUser();
+      savedProfile.current = profile;
       setMessage('Your profile has been saved.');
     } catch (reason: unknown) {
       setError(messageOf(reason, 'We could not save your profile.'));
@@ -3396,13 +3587,15 @@ function ProfileSettings() {
         value={profile.loves}
         onChangeText={setField('loves')}
         icon="heart"
+        iconColor={colors.success}
         maxLength={50}
       />
       <Input
         label="Things I dislike"
         value={profile.dislikes}
         onChangeText={setField('dislikes')}
-        icon="thumbDown"
+        icon="flipHeart"
+        iconColor={colors.danger}
         maxLength={50}
       />
       {!!error && <Text style={commonStyles.error}>{error}</Text>}

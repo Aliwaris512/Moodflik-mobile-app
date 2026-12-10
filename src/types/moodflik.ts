@@ -41,8 +41,11 @@ export type Post = {
   type?: 'like' | 'dislike';
   mine?: boolean;
   askWhy?: boolean;
+  hasWhyQuestion?: boolean;
   whyLikes?: number;
   whyDislikes?: number;
+  whyReacted?: Reaction;
+  whyComments?: number;
   mood: string;
   content: string;
   why?: string;
